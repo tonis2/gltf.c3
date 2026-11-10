@@ -1427,7 +1427,10 @@ fn void AreaLight.from_json(&self, Object* json, Allocator allocator)
 	self.power_watts = (float)json.get_float("powerWatts") ?? 10.0f;
 	self.spread = (float)json.get_float("spread") ?? (float)math::PI;
 	self.range = (float)json.get_float("range") ?? 0.0f;
-	if (try name) self.name = name.copy(allocator);
+	// `mem`, not `allocator`: Gltf.free releases the name with `mem`, and a
+	// document parsed into tmem (an inventory pass) would otherwise hand that
+	// free a pointer the heap never issued. CollisionFilter.from_json does the same.
+	if (try name) self.name = name.copy(mem);
 	if (try color) self.color = { (float)@num(color.get_at(0)), (float)@num(color.get_at(1)), (float)@num(color.get_at(2)) };
 	if (try shape)
 	{
