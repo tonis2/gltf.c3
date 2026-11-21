@@ -3,6 +3,7 @@
   "provides" : "gltf",
   "sources": ["src/**"],
   "targets" : {
+    "android-aarch64": {},
     "macos-x64" : {},
     "macos-aarch64" : {},
     "linux-x64" : {},
