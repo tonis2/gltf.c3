@@ -30,8 +30,9 @@
  Animations are built the same way — `add_times` and `add_rotations` produce
  the accessors, `add_animation` opens a clip, and `add_sampler` / `add_channel`
  bind the curves to the nodes they drive. Application metadata goes through
- `set_extra`, which writes the root `extras` object the parser reads back into
- `Gltf.extras`.
+ `set_extra` and `set_extra_json`, which write the root `extras` object, and
+ `set_node_extras` for a node's; the parser reads both back, every value kept,
+ into `Gltf.extras_json` and `Node.extras_json`.
 
  Morph targets hang off the primitive rather than the mesh —
  `add_morph_target` per primitive, `set_mesh_weights` and `set_target_names`
@@ -54,6 +55,7 @@ import std::math::matrix;
 import std::math::vector;
 import std::math::quaternion;
 import std::collections::list;
+import std::collections::object;
 import std::encoding::base64;
 
 faultdef WRITE_FAILED, NOTHING_TO_WRITE;
@@ -265,6 +267,9 @@ struct WriteNode
 	// node, which is why it is a list rather than a slot: see set_node_weights.
 	List{float} weights;
 	List{uint} children;
+	// The node's `extras` object as JSON text, written verbatim, or "" for none.
+	// Owned. See set_node_extras.
+	String extras;
 }
 
 <*
@@ -394,6 +399,7 @@ struct WriteAnimation
 struct WriteExtra
 {
 	String key;
+	// The value as JSON text, already quoted when it is a string. Written verbatim.
 	String value;
 }
 
@@ -654,6 +660,7 @@ fn void GltfBuilder.free(&self)
 		node.children.free();
 		node.weights.free();
 		node.name.free(self.allocator);
+		if (node.extras.len > 0) node.extras.free(self.allocator);
 	}
 	self.nodes.free();
 
@@ -1257,6 +1264,24 @@ fn uint GltfBuilder.add_node(&self, String name, int mesh = -1, int skin = -1,
 	return (uint)self.nodes.len() - 1;
 }
 
+<*
+ Set a node's `extras` — the object Blender writes a node's custom properties
+ into, and the parser reads back into `Node.extras_json`.
+
+ Taken as JSON text and written verbatim, so any value survives: a parsed
+ node's `extras_json` passes straight through. Setting it again replaces it.
+
+ @param node : `Index returned by add_node.`
+ @param json : `A JSON object, such as {"walk":true}. Copied. "" removes it.`
+ @require json.len == 0 || json[0] == '{' : "extras must be a JSON object"
+*>
+fn void GltfBuilder.set_node_extras(&self, uint node, String json)
+{
+	WriteNode* target = self.nodes.get_ref(node);
+	if (target.extras.len > 0) target.extras.free(self.allocator);
+	target.extras = json.len > 0 ? json.copy(self.allocator) : "";
+}
+
 // --- Materials, textures and images ---
 
 <*
@@ -1644,28 +1669,43 @@ fn void GltfBuilder.add_channel(&self, uint animation, uint sampler, uint node, 
 // --- Extras ---
 
 <*
- Set a root-level `extras` entry — the object glTF leaves entirely to whoever
- writes the file, and the one place application metadata can go without an
- extension.
-
- Strings only, matching what the parser keeps (see `Gltf.extras`): a number or
- an array written here would be dropped on the way back in, so offering them
- would be offering a silent round-trip loss. Numbers belong here spelled as
- text.
+ Set a root-level `extras` entry to a string — the object glTF leaves entirely
+ to whoever writes the file, and the one place application metadata can go
+ without an extension. The parser reads it back into `Gltf.extras` and
+ `Gltf.extras_json`; any other value is `set_extra_json`.
 
  Setting a key twice replaces the value, so metadata can be assembled in pieces
  without the caller tracking what it has already written.
 *>
 fn void GltfBuilder.set_extra(&self, String key, String value)
 {
+	@pool()
+	{
+		DString quoted;
+		quoted.tinit(value.len + 2);
+		append_json_string(&quoted, value);
+		self.set_extra_json(key, quoted.str_view());
+	};
+}
+
+<*
+ Set a root-level `extras` entry to any JSON value, written verbatim: a number,
+ a bool, an array or an object. Only `Gltf.extras_json` reads these back, since
+ `Gltf.extras` keeps strings.
+
+ @param json : `One JSON value, such as 3, true or [1,2]. Copied.`
+ @require json.len > 0 : "A value needs some JSON"
+*>
+fn void GltfBuilder.set_extra_json(&self, String key, String json)
+{
 	foreach (i, extra : self.extras)
 	{
 		if (extra.key != key) continue;
 		extra.value.free(self.allocator);
-		self.extras.get_ref(i).value = value.copy(self.allocator);
+		self.extras.get_ref(i).value = json.copy(self.allocator);
 		return;
 	}
-	self.extras.push({ .key = key.copy(self.allocator), .value = value.copy(self.allocator) });
+	self.extras.push({ .key = key.copy(self.allocator), .value = json.copy(self.allocator) });
 }
 
 // --- Physics ---
@@ -2031,6 +2071,68 @@ fn void append_json_string(DString* out, String value) @private
 		}
 	}
 	out.append_char('"');
+}
+
+<*
+ A parsed JSON value written back as JSON: how `read_extras` keeps the values
+ its string map drops. A map's keys come out in its own order, not the file's.
+*>
+fn void append_json_value(DString* out, Object* value) @private
+{
+	switch
+	{
+		case value.is_null(): out.append_string("null");
+		case value.is_bool(): out.append_string(value.b ? "true" : "false");
+		case value.is_string(): append_json_string(out, value.s);
+		case value.is_int(): out.appendf("%d", value.i)!!;
+		case value.is_float(): append_json_double(out, value.f);
+		case value.is_array():
+			out.append_char('[');
+			foreach (i, item : value.array)
+			{
+				if (i > 0) out.append_char(',');
+				append_json_value(out, item);
+			}
+			out.append_char(']');
+		case value.is_map():
+			out.append_char('{');
+			bool first = true;
+			value.@each_entry(; String key, Object* item)
+			{
+				if (!first) out.append_char(',');
+				first = false;
+				append_json_string(out, key);
+				out.append_char(':');
+				append_json_value(out, item);
+			};
+			out.append_char('}');
+		default:
+			// Nothing the parser makes: an enum or a pointer only a program puts in.
+			out.append_string("null");
+	}
+}
+
+<*
+ A double in as few digits as read back exactly: 15 significant digits when
+ they do, which keeps `0.1` from coming out as `0.10000000000000001`, and the
+ 17 that always do otherwise. A whole number keeps a `.0`, so it parses back as
+ a float and not an int. A non-finite value is `null`, for `append_json_float`'s
+ reason.
+*>
+fn void append_json_double(DString* out, double value) @private
+{
+	if (!math::is_finite(value))
+	{
+		out.append_string("null");
+		return;
+	}
+	@pool()
+	{
+		String text = string::tformat("%.15g", value);
+		if ((text.to_double() ?? double::nan) != value) text = string::tformat("%.17g", value);
+		out.append_string(text);
+		if (!text.contains_char('.') && !text.contains_char('e')) out.append_string(".0");
+	};
 }
 
 <*
@@ -2639,7 +2741,7 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 			if (i > 0) o.append_char(',');
 			append_json_string(o, extra.key);
 			o.append_char(':');
-			append_json_string(o, extra.value);
+			o.append_string(extra.value);
 		}
 		o.append_char('}');
 	}
@@ -2720,6 +2822,13 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 				if (!first) o.append_char(',');
 				o.append_string(`"children":`);
 				append_json_uints(o, &node.children);
+				first = false;
+			}
+			if (node.extras.len > 0)
+			{
+				if (!first) o.append_char(',');
+				o.append_string(`"extras":`);
+				o.append_string(node.extras);
 				first = false;
 			}
 			if (node.physics >= 0 || node.instancing >= 0 || node.light >= 0 || node.area_light >= 0)
@@ -2823,8 +2932,7 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 				o.append_string(`,"weights":`);
 				append_json_floats(o, mesh.weights.array_view());
 			}
-			// The one extras object this writer produces below the root, and the
-			// only place a target's name or a geometry's can go — see
+			// The only place a target's name or a geometry's can go — see
 			// set_target_names and set_geometry_name.
 			if (mesh.target_names.len() > 0 || mesh.geometry_name.len > 0)
 			{

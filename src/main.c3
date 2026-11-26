@@ -194,9 +194,10 @@ struct Gltf
 	List{String} extensions;
 
 	// The file's own `extras`, the glTF slot for whatever the authoring tool
-	// wanted to say about the asset as a whole. String values only — see
-	// `read_extras`.
+	// wanted to say about the asset as a whole: its string values, and the whole
+	// object as JSON text, "" when there is none. See `read_extras`.
 	HashMap{String, String} extras;
+	String extras_json;
 
 	Materials materials;
 	SkinList skins;
@@ -250,7 +251,10 @@ struct Node
 	Vec3 translation;
 	List{uint} children;
 	List{float} weights;
+	// The node's `extras` (Blender's custom properties), as `Gltf.extras` holds
+	// the file's: the string values, and the whole object as JSON text.
 	HashMap{String, String} extras;
+	String extras_json;
 
 	Node* parent;
 	String name;
@@ -461,18 +465,25 @@ fn void Scene.free(self)
 }
 
 <*
- Read a glTF `extras` object into a string map, if there is one.
+ Read a glTF `extras` object into a string map, and answer with the whole object
+ as JSON text.
 
- glTF allows any JSON under `extras`; anything that is not a string is dropped,
- because a map of strings is what every reader of these wants and there is no
- shape that could carry the rest.
+ glTF allows any JSON under `extras`. The map keeps the string values, which is
+ what most readers want; the text keeps every value — bools, numbers, null,
+ arrays and nested objects — for a reader that wants those. The text is
+ re-serialised from the parse, so its key order is not the file's.
+
+ An `extras` that is not an object is dropped: the spec asks for an object, and
+ every reader of these looks keys up.
 
  @param out : `An initialised map; untouched when the object carries no extras.`
+ @return `The object as JSON text on the heap, or "" when there is none.`
 *>
-fn void read_extras(HashMap{String, String}* out, Object* json) @local
+fn String read_extras(HashMap{String, String}* out, Object* json) @local
 {
 	Object*? extras = json.get("extras");
-	if (catch extras) return;
+	if (catch extras) return "";
+	if (!extras.is_map()) return "";
 
 	extras.map.@each(; String key, Object* value)
 	{
@@ -480,6 +491,14 @@ fn void read_extras(HashMap{String, String}* out, Object* json) @local
 		{
 			out.set(key, value.s.copy(mem));
 		}
+	};
+
+	@pool()
+	{
+		DString text;
+		text.tinit(64);
+		append_json_value(&text, extras);
+		return text.copy_str(mem);
 	};
 }
 
@@ -535,7 +554,7 @@ fn void Node.from_json(&self, Object* json, Gltf* content, Allocator allocator)
 		foreach (weight : weights.array) self.weights.push((float)@num(weight));
 	}
 
-	read_extras(&self.extras, json);
+	self.extras_json = read_extras(&self.extras, json);
 
 	@when_extended(json, PUNCTUAL_LIGHT_EXTENSION ; Object* extension)
 	{
@@ -670,6 +689,7 @@ fn void Node.free(&self)
 	self.name.free(mem);
 	self.attributes.free();
 	self.extras.release();
+	if (self.extras_json.len > 0) self.extras_json.free(mem);
 }
 
 fn void Mesh.from_json(&self, Object* json, Allocator allocator)
@@ -1601,7 +1621,7 @@ fn ParseResult? parse_metadata(InStream stream, Allocator allocator = mem) @priv
 	Object*? animations = gltfJson.get("animations");
 	Object*? skins = gltfJson.get("skins");
 
-	read_extras(&content.extras, gltfJson);
+	content.extras_json = read_extras(&content.extras, gltfJson);
 
 	// For GLB, buffer.source_offset is 0 (data starts at beginning of binary chunk)
 	// The absolute file offset is stored in result.glb_binary_offset
@@ -1942,6 +1962,7 @@ fn void Gltf.free(Gltf* self)
 	self.animations.free();
 	self.skins.free();
 	self.extras.release();
+	if (self.extras_json.len > 0) self.extras_json.free(mem);
 }
 
 fn Node? Gltf.find_node(Gltf* self, String name)
