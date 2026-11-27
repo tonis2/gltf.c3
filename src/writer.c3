@@ -429,6 +429,9 @@ struct WriteTexture
 {
 	uint source;
 	int sampler;
+	// The extension the image is named under instead of the core `source`, or ""
+	// for core. Not owned: one of the extension name constants.
+	String extension;
 }
 
 <*
@@ -494,8 +497,8 @@ fn bool WriteTextureRef.same_as(self, WriteTextureRef other)
  A metallic-roughness material.
 
  The subset glTF calls the core PBR model and every consumer implements: a base
- colour, its texture, the two factors, and — since something finally produced
- them — the normal, occlusion and emissive maps beside them.
+ colour, its texture, the two factors and their map, and the normal, occlusion
+ and emissive maps beside them.
 
  Every texture slot is a `WriteTextureRef` rather than a bare index, so any of
  them may carry a `KHR_texture_transform`. That is what a tiling floor is: one
@@ -508,6 +511,8 @@ struct WriteMaterial
 	float metallic;
 	float roughness;
 	WriteTextureRef base_color_texture;
+	// Metalness in blue and roughness in green, multiplying the two factors.
+	WriteTextureRef metallic_roughness_texture;
 	WriteTextureRef normal_texture;
 	// The `scale` on a normalTexture, which multiplies the sampled x and y. 1 is
 	// the glTF default and is left unwritten.
@@ -1287,9 +1292,8 @@ fn void GltfBuilder.set_node_extras(&self, uint node, String json)
 <*
  The MIME type glTF names an image by.
 
- KTX2 is `image/ktx2` and is only legal under KHR_texture_basisu, so a writer
- that emits one has an extension to declare as well — which is why nothing here
- produces one and this exists to round-trip a file that already did.
+ KTX2 is `image/ktx2` and is only legal under an extension, so a texture of one
+ names its image through `add_texture`'s `extension` and the caller requires it.
 *>
 fn String ImageType.mime_name(self)
 {
@@ -1365,10 +1369,11 @@ fn uint GltfBuilder.add_image(&self, String name, char[] encoded, ImageType mime
 
 <*
  @param sampler : `Index from add_texture_sampler, or -1 for the viewer's default — which is repeat with mipmapped linear filtering.`
+ @param extension : `Name the image under this extension instead of the core source, as a KTX2 must be (KHR_texture_basisu, or CUSTOM_texture_ktx2 for plain blocks). The caller requires it; "" for a core image.`
 *>
-fn uint GltfBuilder.add_texture(&self, uint image, int sampler = -1)
+fn uint GltfBuilder.add_texture(&self, uint image, int sampler = -1, String extension = "")
 {
-	self.textures.push({ .source = image, .sampler = sampler });
+	self.textures.push({ .source = image, .sampler = sampler, .extension = extension });
 	return (uint)self.textures.len() - 1;
 }
 
@@ -1404,6 +1409,7 @@ fn uint GltfBuilder.add_material(&self, String name, Vec4 base_color = { 1, 1, 1
 		.metallic = metallic,
 		.roughness = roughness,
 		.base_color_texture = base_color_texture,
+		.metallic_roughness_texture = NO_TEXTURE_REF,
 		.normal_texture = NO_TEXTURE_REF,
 		.normal_scale = 1.0,
 		.occlusion_texture = NO_TEXTURE_REF,
@@ -1421,7 +1427,8 @@ fn uint GltfBuilder.add_material(&self, String name, Vec4 base_color = { 1, 1, 1
 }
 
 <*
- The maps beyond the base colour: normal, occlusion and emissive.
+ The maps beyond the base colour: normal, occlusion, emissive and
+ metallic-roughness.
 
  Separate from `add_material` because most materials have none of them and a
  nine-argument constructor would be unreadable at every call site that wanted
@@ -1431,15 +1438,18 @@ fn uint GltfBuilder.add_material(&self, String name, Vec4 base_color = { 1, 1, 1
  @param material : `Index returned by add_material.`
  @param normal_scale : `Multiplies the sampled x and y of the normal map. 1 is glTF's default.`
  @param occlusion_strength : `How far the occlusion map darkens. 1 is glTF's default.`
+ @param metallic_roughness : `Roughness in green and metalness in blue, multiplying the factors.`
 *>
 fn void GltfBuilder.set_material_maps(
 	&self, uint material,
 	WriteTextureRef normal = NO_TEXTURE_REF, float normal_scale = 1.0,
 	WriteTextureRef occlusion = NO_TEXTURE_REF, float occlusion_strength = 1.0,
-	WriteTextureRef emissive = NO_TEXTURE_REF, Vec3 emissive_factor = { 0, 0, 0 }
+	WriteTextureRef emissive = NO_TEXTURE_REF, Vec3 emissive_factor = { 0, 0, 0 },
+	WriteTextureRef metallic_roughness = NO_TEXTURE_REF
 )
 {
 	WriteMaterial* target = self.materials.get_ref(material);
+	target.metallic_roughness_texture = metallic_roughness;
 	target.normal_texture = normal;
 	target.normal_scale = normal_scale;
 	target.occlusion_texture = occlusion;
@@ -1548,6 +1558,7 @@ fn bool GltfBuilder.any_texture_transform(&self)
 	foreach (material : self.materials)
 	{
 		if (material.base_color_texture.is_transformed()) return true;
+		if (material.metallic_roughness_texture.is_transformed()) return true;
 		if (material.normal_texture.is_transformed()) return true;
 		if (material.occlusion_texture.is_transformed()) return true;
 		if (material.emissive_texture.is_transformed()) return true;
@@ -2979,6 +2990,11 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 				o.append_string(`,"baseColorTexture":`);
 				append_texture_ref_json(o, material.base_color_texture);
 			}
+			if (material.metallic_roughness_texture.texture >= 0)
+			{
+				o.append_string(`,"metallicRoughnessTexture":`);
+				append_texture_ref_json(o, material.metallic_roughness_texture);
+			}
 			o.append_char('}');
 			// The three maps outside the PBR object. Each is written only when it
 			// names an image, and its scalar only when that is not glTF's default —
@@ -3078,7 +3094,18 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 		foreach (i, texture : self.textures)
 		{
 			if (i > 0) o.append_char(',');
-			o.appendf(`{"source":%d`, texture.source)!!;
+			// Under an extension the core `source` is left out: the extension is
+			// required, and a core `source` may only name a PNG or JPEG fallback.
+			if (texture.extension.len > 0)
+			{
+				o.append_string(`{"extensions":{`);
+				append_json_string(o, texture.extension);
+				o.appendf(`:{"source":%d}}`, texture.source)!!;
+			}
+			else
+			{
+				o.appendf(`{"source":%d`, texture.source)!!;
+			}
 			if (texture.sampler >= 0) o.appendf(`,"sampler":%d`, texture.sampler)!!;
 			o.append_char('}');
 		}

@@ -1125,18 +1125,24 @@ fn void test_write_material_maps() {
     uint normal = builder.add_texture(builder.add_image("normal", bytes[..], ImageType.IMAGE_PNG));
     uint ao = builder.add_texture(builder.add_image("ao", bytes[..], ImageType.IMAGE_PNG));
     uint glow = builder.add_texture(builder.add_image("glow", bytes[..], ImageType.IMAGE_PNG));
+    uint surface = builder.add_texture(builder.add_image("surface", bytes[..], ImageType.IMAGE_PNG));
 
     // A tiling floor: one image repeated four times across the surface.
     WriteTextureRef tiled = gltf::texture_ref((int)albedo);
     tiled.scale = { 4, 4 };
     tiled.offset = { 0.25, 0.5 };
 
+    // The surface map tiles with the albedo, as one material's maps do.
+    WriteTextureRef surfaced = tiled;
+    surfaced.texture = (int)surface;
+
     uint material = builder.add_material("floor", base_color_texture: tiled, double_sided: true);
     builder.set_material_maps(
         material,
         normal: gltf::texture_ref((int)normal), normal_scale: 0.5,
         occlusion: gltf::texture_ref((int)ao), occlusion_strength: 0.75,
-        emissive: gltf::texture_ref((int)glow), emissive_factor: { 0.1, 0.2, 0.3 }
+        emissive: gltf::texture_ref((int)glow), emissive_factor: { 0.1, 0.2, 0.3 },
+        metallic_roughness: surfaced
     );
 
     builder.add_root(builder.add_node("floor"));
@@ -1156,16 +1162,20 @@ fn void test_write_material_maps() {
 
     Material back = stream.gltf.materials[material];
     assert(back.doubleSided);
+    assert(back.name == "floor", "the material keeps its name");
+    assert(stream.gltf.images[4].name == "surface", "and an image its own");
     // Every source comes back as an *image* index, the parser having resolved it
     // through the textures array — the asymmetry WriteTextureRef exists for.
     assert(back.normalTexture.source == 1);
     assert(back.occlusionTexture.source == 2);
     assert(back.emissiveTexture.source == 3);
+    assert(back.metallicRoughnessTexture.source == 4);
     assert(near(back.emissiveFactor.x, 0.1) && near(back.emissiveFactor.z, 0.3));
 
-    // The transform rode across on the base colour and nowhere else.
+    // The transform rode across on the two maps that carry it and nowhere else.
     assert(near(back.baseColorTexture.scale.x, 4) && near(back.baseColorTexture.scale.y, 4));
     assert(near(back.baseColorTexture.offset.x, 0.25) && near(back.baseColorTexture.offset.y, 0.5));
+    assert(near(back.metallicRoughnessTexture.scale.x, 4) && near(back.metallicRoughnessTexture.offset.y, 0.5));
     assert(near(back.normalTexture.scale.x, 1) && near(back.normalTexture.scale.y, 1));
 }
 

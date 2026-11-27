@@ -321,6 +321,8 @@ struct TextureInfo
 
 struct Material
 {
+	// Owned by the document, like a node's name.
+	String name;
 	bool doubleSided;
 	AlphaMode alphaMode;
 	float alphaCutOff;
@@ -409,6 +411,7 @@ struct Buffer
 
 struct Image
 {
+	// Owned by the document, like a node's name.
 	String name;
 	int view;
 	char[] uri;
@@ -891,12 +894,13 @@ fn void? Image.from_json(&self, Object* json)
 	String? mimeType = json.get_string("mimeType");
 	String? uri = json.get_string("uri");
 
-	self.name = "";
+	self.name = {};
 	self.view = -1;
 	self.uri = {};
 
 	if (try bufferView) self.view = (uint)bufferView;
-	if (try name) self.name = name;
+	// Copied: the JSON it is read from is freed once the document is parsed.
+	if (try name) self.name = name.copy(mem);
 	if (try mimeType)
 	{
 		switch (mimeType)
@@ -951,6 +955,7 @@ fn bool Image.hasView(self)
 fn void Image.free(&self)
 {
 	mem::free(self.uri);
+	self.name.free(mem);
 }
 
 fn void? Buffer.from_json(&self, Object* json)
@@ -1054,6 +1059,8 @@ fn void? Material.from_json(&self, Object* json, Gltf data)
 	};
 
 	self.doubleSided = json.get_bool("doubleSided") ?? false;
+	String? name = json.get_string("name");
+	if (try name) self.name = name.copy(mem);
 
 	self.baseColorFactor = { 1.0, 1.0, 1.0, 1.0 };
 	self.emissiveFactor = { 0.0, 0.0, 0.0, 1.0 };
@@ -1188,6 +1195,12 @@ fn Texture Texture.from_json(&self, Object* data)
 	{
 		int? basisu_source = extension.get_int("source");
 		if (try basisu_source) self.source = basisu_source;
+	};
+	// Our own name for a KTX2 of plain blocks, spelled the same way.
+	@when_extended(data, TEXTURE_KTX2_EXTENSION ; Object* extension)
+	{
+		int? ktx2_source = extension.get_int("source");
+		if (try ktx2_source) self.source = ktx2_source;
 	};
 
 	return *self;
@@ -1932,7 +1945,11 @@ fn void Gltf.free(Gltf* self)
 	foreach (skin : self.skins) skin.free();
 
 	// CUSTOM_materials_layers extension — see materials_layers.c3.
-	foreach (material : self.materials) material.layers_ext.free();
+	foreach (material : self.materials)
+	{
+		material.name.free(mem);
+		material.layers_ext.free();
+	}
 
 	foreach (collider : self.colliders) collider.free();
 	self.colliders.free();
