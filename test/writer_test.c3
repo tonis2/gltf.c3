@@ -1480,3 +1480,36 @@ fn void test_declared_extensions() {
     assert(count_of(text, `"KHR_node_visibility"`) == 1, "used but not required: a reader without it still gets the file");
     assert(text.contains(`"extensionsRequired":["CUSTOM_texture_ktx2","KHR_texture_basisu"]`));
 }
+
+fn void test_write_external_files_round_trip() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    uint f0 = builder.add_file("../packs/nature.glb#pine_a", "pine_a");
+    uint f0_dup = builder.add_file("../packs/nature.glb#pine_a", "pine_a");
+    uint f1 = builder.add_file("../buildings/house_stone.glb", "house_stone");
+    assert(f0 == 0 && f0_dup == 0 && f1 == 1, "identical URIs deduplicate in files[]");
+
+    uint n0 = builder.add_node("pine_01", translation: { 5, 0, 2 });
+    builder.set_node_file(n0, f0);
+    uint n1 = builder.add_node("house_01", translation: { 12, 0, 8 });
+    builder.set_node_file(n1, f1);
+    builder.add_root(n0);
+    builder.add_root(n1);
+
+    String path = "test/out_external_files.glb";
+    builder.save_glb(path)!!;
+    defer (void)file::delete(path);
+
+    GltfStream stream = gltf::open(path)!!;
+    defer stream.close();
+    Gltf* parsed = &stream.gltf;
+
+    assert(parsed.files.len() == 2);
+    assert(parsed.files[0].uri == "../packs/nature.glb#pine_a");
+    assert(parsed.files[0].name == "pine_a");
+    assert(parsed.files[1].uri == "../buildings/house_stone.glb");
+    assert(parsed.nodes.len() == 2);
+    assert(parsed.nodes[0].has_file() && parsed.nodes[0].file == 0);
+    assert(parsed.nodes[1].has_file() && parsed.nodes[1].file == 1);
+}

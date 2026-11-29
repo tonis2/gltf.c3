@@ -210,6 +210,21 @@ struct Gltf
 	List{Motion} motions;
 	// Cell payloads stay accessors, so a GltfStream loads them with the rest.
 	List{NavigationProfile} navigation_profiles;
+	// glTF 2.1 external/packaged asset references (`files` array).
+	List{ExternalFile} files;
+}
+
+<*
+ One entry in glTF 2.1's top-level `files` array: an external glTF/GLB by `uri`
+ (optionally with a `#id` fragment naming a node inside a pack), or a packaged
+ GLB stored in `buffer_view`.
+*>
+struct ExternalFile
+{
+	String name;
+	String uri;
+	int buffer_view;
+	String mime_type;
 }
 
 struct PointerTarget
@@ -234,6 +249,8 @@ struct Node
 	int skin;
 	int light;
 	int area_light;
+	// Index into Gltf.files for a glTF 2.1 external asset reference, or -1.
+	int file;
 
 	int collider;
 	int motion;
@@ -258,6 +275,7 @@ struct Node
 
 	Node* parent;
 	String name;
+	String uid;
 	AttributeMap attributes;
 }
 
@@ -527,6 +545,7 @@ fn void Node.from_json(&self, Object* json, Gltf* content, Allocator allocator)
 	self.mesh = json.get_int("mesh") ?? -1;
 	self.camera = json.get_int("camera") ?? -1;
 	self.skin = json.get_int("skin") ?? -1;
+	self.file = json.get_int("file") ?? -1;
 	self.light = -1;
 	self.area_light = -1;
 	self.joint = -1;
@@ -640,6 +659,7 @@ fn void Node.from_json(&self, Object* json, Gltf* content, Allocator allocator)
 	};
 
 	if (try name) self.name = name.copy(mem);
+	if (try uid = json.get_string("uid")) self.uid = uid.copy(mem);
 
 	if (try rotation)
 	{
@@ -684,15 +704,32 @@ fn bool Node.has_light(self) => self.light != -1;
 fn bool Node.has_motion(self) => self.motion != -1;
 fn bool Node.has_collider(self) => self.collider != -1;
 fn bool Node.has_joint(self) => self.joint != -1;
+fn bool Node.has_file(self) => self.file != -1;
 
 fn void Node.free(&self)
 {
 	self.children.free();
 	self.weights.free();
 	self.name.free(mem);
+	self.uid.free(mem);
 	self.attributes.free();
 	self.extras.release();
 	if (self.extras_json.len > 0) self.extras_json.free(mem);
+}
+
+fn void ExternalFile.from_json(&self, Object* json)
+{
+	self.buffer_view = json.get_int("bufferView") ?? -1;
+	if (try name = json.get_string("name")) self.name = name.copy(mem);
+	if (try uri = json.get_string("uri")) self.uri = uri.copy(mem);
+	if (try mime = json.get_string("mimeType")) self.mime_type = mime.copy(mem);
+}
+
+fn void ExternalFile.free(&self)
+{
+	self.name.free(mem);
+	self.uri.free(mem);
+	self.mime_type.free(mem);
 }
 
 fn void Mesh.from_json(&self, Object* json, Allocator allocator)
@@ -1507,6 +1544,7 @@ fn ParseResult? parse_metadata(InStream stream, Allocator allocator = mem) @priv
 	content.colliders.init(allocator);
 	content.motions.init(allocator);
 	content.navigation_profiles.init(allocator);
+	content.files.init(allocator);
 
 	defer catch content.free();
 
@@ -1633,6 +1671,7 @@ fn ParseResult? parse_metadata(InStream stream, Allocator allocator = mem) @priv
 	Object*? textures = gltfJson.get("textures");
 	Object*? animations = gltfJson.get("animations");
 	Object*? skins = gltfJson.get("skins");
+	Object*? files = gltfJson.get("files");
 
 	content.extras_json = read_extras(&content.extras, gltfJson);
 
@@ -1728,6 +1767,18 @@ fn ParseResult? parse_metadata(InStream stream, Allocator allocator = mem) @priv
 			}
 		}
 	};
+
+	// Parse glTF 2.1 external files
+	if (try files)
+	{
+		foreach (file_obj : files.array)
+		{
+			if (!file_obj.is_map()) continue;
+			ExternalFile data;
+			data.from_json(file_obj);
+			content.files.push(data);
+		}
+	}
 
 	// Parse scenes
 	if (try scenes)
@@ -1952,6 +2003,8 @@ fn void Gltf.free(Gltf* self)
 	}
 
 	foreach (collider : self.colliders) collider.free();
+	foreach (&ef : self.files) ef.free();
+	self.files.free();
 	self.colliders.free();
 	self.motions.free();
 	self.navigation_profiles.free();

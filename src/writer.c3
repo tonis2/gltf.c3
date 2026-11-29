@@ -250,6 +250,8 @@ struct WriteNode
 	Quaternionf rotation;
 	int mesh;
 	int skin;
+	// Index into GltfBuilder.files for a glTF 2.1 external asset reference, or -1.
+	int file;
 	int physics;
 	// Index into GltfBuilder.instancing, or -1. Held the same way `physics` is,
 	// and for the same reason: a node carrying no extension writes no
@@ -560,6 +562,12 @@ struct WriteAccessor
 	float[16] max;
 }
 
+struct WriteFile
+{
+	String name;
+	String uri;
+}
+
 struct GltfBuilder
 {
 	Allocator allocator;
@@ -568,6 +576,7 @@ struct GltfBuilder
 	List{WriteAccessor} accessors;
 	List{WriteMesh} meshes;
 	List{WriteNode} nodes;
+	List{WriteFile} files;
 	List{WriteSkin} skins;
 	List{WriteAnimation} animations;
 	List{WriteExtra} extras;
@@ -609,6 +618,7 @@ fn GltfBuilder builder(Allocator allocator = mem)
 	self.accessors.init(allocator);
 	self.meshes.init(allocator);
 	self.nodes.init(allocator);
+	self.files.init(allocator);
 	self.skins.init(allocator);
 	self.animations.init(allocator);
 	self.extras.init(allocator);
@@ -730,6 +740,13 @@ fn void GltfBuilder.free(&self)
 
 	foreach (extension : self.extensions) extension.name.free(self.allocator);
 	self.extensions.free();
+
+	foreach (ef : self.files)
+	{
+		ef.name.free(self.allocator);
+		ef.uri.free(self.allocator);
+	}
+	self.files.free();
 
 	foreach (material : self.materials) material.name.free(self.allocator);
 	self.materials.free();
@@ -1258,6 +1275,7 @@ fn uint GltfBuilder.add_node(&self, String name, int mesh = -1, int skin = -1,
 	node.scale = scale;
 	node.mesh = mesh;
 	node.skin = skin;
+	node.file = -1;
 	node.physics = -1;
 	node.instancing = -1;
 	node.camera = -1;
@@ -1285,6 +1303,41 @@ fn void GltfBuilder.set_node_extras(&self, uint node, String json)
 	WriteNode* target = self.nodes.get_ref(node);
 	if (target.extras.len > 0) target.extras.free(self.allocator);
 	target.extras = json.len > 0 ? json.copy(self.allocator) : "";
+}
+
+<*
+ Register a glTF 2.1 external asset reference in the top-level `files` table,
+ deduplicating identical URIs (including optional `#id` fragments).
+
+ @param uri : "Relative URI to a .glb/.gltf, optionally ending in #node_id"
+ @param name : "Optional human-readable label"
+ @require uri.len > 0 : "External file URI must not be empty"
+ @return "Index into `files` to pass to set_node_file"
+*>
+fn uint GltfBuilder.add_file(&self, String uri, String name = "")
+{
+	foreach (i, existing : self.files)
+	{
+		if (existing.uri == uri) return (uint)i;
+	}
+	self.files.push({
+		.name = name.len > 0 ? name.copy(self.allocator) : "",
+		.uri = uri.copy(self.allocator),
+	});
+	return (uint)self.files.len() - 1;
+}
+
+<*
+ Point a node at an entry in `files` returned by add_file.
+
+ @param node : "Index returned by add_node"
+ @param file : "Index returned by add_file"
+ @require (sz)node < self.nodes.len() : "Node index out of bounds"
+ @require (sz)file < self.files.len() : "File index out of bounds"
+*>
+fn void GltfBuilder.set_node_file(&self, uint node, uint file)
+{
+	self.nodes.get_ref(node).file = (int)file;
 }
 
 // --- Materials, textures and images ---
@@ -2804,6 +2857,12 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 				o.appendf(`"camera":%d`, node.camera)!!;
 				first = false;
 			}
+			if (node.file >= 0)
+			{
+				if (!first) o.append_char(',');
+				o.appendf(`"file":%d`, node.file)!!;
+				first = false;
+			}
 			if (node.translation.x != 0 || node.translation.y != 0 || node.translation.z != 0)
 			{
 				if (!first) o.append_char(',');
@@ -3254,6 +3313,31 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 			append_json_string(o, buffer_uri);
 		}
 		o.append_string("}]");
+	}
+
+	if (self.files.len() > 0)
+	{
+		o.append_string(`,"files":[`);
+		foreach (i, ef : self.files)
+		{
+			if (i > 0) o.append_char(',');
+			o.append_char('{');
+			bool first_f = true;
+			if (ef.name.len > 0)
+			{
+				o.append_string(`"name":`);
+				append_json_string(o, ef.name);
+				first_f = false;
+			}
+			if (ef.uri.len > 0)
+			{
+				if (!first_f) o.append_char(',');
+				o.append_string(`"uri":`);
+				append_json_string(o, ef.uri);
+			}
+			o.append_char('}');
+		}
+		o.append_char(']');
 	}
 
 	o.append_char('}');
