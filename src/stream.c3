@@ -53,7 +53,7 @@ struct GltfStream
 
 fn GltfStream? open(String path, Allocator allocator = mem)
 {
-	File? file = file::open(path, "r");
+	File? file = file::open(path, "rb");
 
 	// Before the defer, not after it: on a path that does not exist `file` holds
 	// the fault, and a deferred `close()!!` unwraps it on the way out — so a
@@ -181,7 +181,7 @@ fn void? GltfStream.load_buffer(&self, uint index)
 				slot.state = MMAP;
 			$else
 				// Fallback: read into heap
-				File file = file::open(self.source_path, "r")!;
+				File file = file::open(self.source_path, "rb")!;
 				defer file.close()!!;
 				slot.data = alloc::new_array(self.allocator, char, buffer.size);
 				file.seek(file_offset, SeekOrigin.FROM_START)!;
@@ -202,7 +202,7 @@ fn void? GltfStream.load_buffer(&self, uint index)
 				slot.mmap_handle = mm;
 				slot.state = MMAP;
 			$else
-				File file = file::open(bin_path, "r")!;
+				File file = file::open(bin_path, "rb")!;
 				defer file.close()!!;
 				slot.data = alloc::new_array(self.allocator, char, buffer.size);
 				file.read(slot.data)!;
@@ -384,7 +384,7 @@ fn void? GltfStream.load_image(&self, uint index)
 
 		case EXTERNAL_BIN:
 			String img_path = string::tformat("%s/%s", self.source_dir, (String)image.uri);
-			File file = file::open(img_path, "r")!;
+			File file = file::open(img_path, "rb")!;
 			defer file.close()!!;
 			sz file_size = (sz)file.size()!;
 			file.seek(0, SeekOrigin.FROM_START)!;
