@@ -1513,3 +1513,480 @@ fn void test_write_external_files_round_trip() {
     assert(parsed.nodes[0].has_file() && parsed.nodes[0].file == 0);
     assert(parsed.nodes[1].has_file() && parsed.nodes[1].file == 1);
 }
+
+// --- Khronos PBR material extensions (Phase 1) ---
+
+fn void test_write_emissive_strength_round_trip() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    uint m_float = builder.add_material("glow_float");
+    builder.set_material_maps(m_float, emissive_factor: { 1.0, 0.5, 0.25 });
+    builder.set_material_emissive_strength(m_float, 4.5);
+
+    uint m_int = builder.add_material("glow_int");
+    builder.set_material_maps(m_int, emissive_factor: { 0.8, 0.8, 0.8 });
+    builder.set_material_emissive_strength(m_int, 2.0);
+
+    uint m_zero = builder.add_material("glow_zero");
+    builder.set_material_emissive_strength(m_zero, 0.0);
+
+    uint m_default = builder.add_material("glow_default");
+    builder.set_material_emissive_strength(m_default, 1.0);
+
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(text.contains(`"emissiveStrength":4.5`));
+    assert(text.contains(`"emissiveStrength":2`), "integer float writes without decimal and must still parse via @num");
+    assert(text.contains(`"emissiveStrength":0`));
+    assert(count_of(text, `"KHR_materials_emissive_strength"`) == 4, "declared once + 3 non-default materials");
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    assert(near(stream.gltf.materials[m_float].emissiveStrength, 4.5));
+    assert(near(stream.gltf.materials[m_int].emissiveStrength, 2.0));
+    assert(near(stream.gltf.materials[m_zero].emissiveStrength, 0.0));
+    assert(near(stream.gltf.materials[m_default].emissiveStrength, 1.0));
+}
+
+fn void test_write_ior_round_trip() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    uint m_water = builder.add_material("water");
+    builder.set_material_ior(m_water, 1.333);
+
+    uint m_int = builder.add_material("diamond_like");
+    builder.set_material_ior(m_int, 2.0);
+
+    uint m_default = builder.add_material("default_ior");
+    builder.set_material_ior(m_default, 1.5);
+
+    uint m_plain = builder.add_material("plain");
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(text.contains(`"ior":1.33`));
+    assert(text.contains(`"ior":2`));
+    assert(!text.contains(`"ior":1.5`), "default IOR 1.5 must be omitted");
+    assert(count_of(text, `"KHR_materials_ior"`) == 3, "declared once + 2 non-default materials");
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material water = stream.gltf.materials[m_water];
+    assert(water.has_ior && near(water.ior, 1.333));
+
+    Material int_mat = stream.gltf.materials[m_int];
+    assert(int_mat.has_ior && near(int_mat.ior, 2.0));
+
+    Material def_mat = stream.gltf.materials[m_default];
+    assert(!def_mat.has_ior && near(def_mat.ior, 1.5));
+
+    Material plain_mat = stream.gltf.materials[m_plain];
+    assert(!plain_mat.has_ior && near(plain_mat.ior, 1.5));
+}
+
+fn void test_write_sheen_scalar_and_textured() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[4] sheen_bytes = { 10, 20, 30, 40 };
+    uint sheen_img = builder.add_image("sheen_rgba", sheen_bytes[..], ImageType.IMAGE_PNG);
+    uint sheen_samp = builder.add_texture_sampler(mag: NEAREST, wrap_s: CLAMP_TO_EDGE);
+    uint sheen_tex = builder.add_texture(sheen_img, sampler: (int)sheen_samp);
+
+    // Scalar-only sheen: roughness left at default 0.0 and omitted.
+    uint m_scalar = builder.add_material("velvet");
+    builder.set_material_sheen(m_scalar, color_factor: { 0.9, 0.4, 0.2 });
+
+    // Roughness-only sheen (integer 1): color factor left at default {0,0,0} and omitted.
+    uint m_rough = builder.add_material("matte_cloth");
+    builder.set_material_sheen(m_rough, roughness_factor: 1.0);
+
+    // Textured sheen sharing one RGBA texture with KHR_texture_transform.
+    WriteTextureRef color_ref = gltf::texture_ref((int)sheen_tex);
+    color_ref.offset = { 0.25, 0.5 };
+    color_ref.scale = { 2, 3 };
+    color_ref.rotation = 0.5;
+
+    WriteTextureRef rough_ref = gltf::texture_ref((int)sheen_tex);
+    rough_ref.offset = { 0.1, 0.2 };
+    rough_ref.scale = { 4, 4 };
+
+    uint m_tex = builder.add_material("satin");
+    builder.set_material_sheen(
+        m_tex,
+        color_factor: { 1.0, 0.8, 0.6 },
+        color_texture: color_ref,
+        roughness_factor: 0.35,
+        roughness_texture: rough_ref
+    );
+
+    assert(builder.any_texture_transform(), "transformed sheen texture must trigger KHR_texture_transform");
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(text.contains(`"KHR_materials_sheen"`));
+    assert(text.contains(`"KHR_texture_transform"`));
+    assert(count_of(text, `"sheenColorFactor"`) == 2, "m_rough omits default {0,0,0} color factor");
+    assert(count_of(text, `"sheenRoughnessFactor"`) == 2, "m_scalar omits default 0.0 roughness");
+    assert(count_of(text, `"sheenColorTexture"`) == 1);
+    assert(count_of(text, `"sheenRoughnessTexture"`) == 1);
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material scalar_back = stream.gltf.materials[m_scalar];
+    assert(scalar_back.has_sheen());
+    assert(near(scalar_back.sheen.color_factor.x, 0.9)
+        && near(scalar_back.sheen.color_factor.y, 0.4)
+        && near(scalar_back.sheen.color_factor.z, 0.2));
+    assert(near(scalar_back.sheen.roughness_factor, 0.0));
+    assert(scalar_back.sheen.color_texture.source == -1 && scalar_back.sheen.color_texture.sampler == -1);
+    assert(scalar_back.sheen.roughness_texture.source == -1);
+
+    Material rough_back = stream.gltf.materials[m_rough];
+    assert(rough_back.has_sheen());
+    assert(near(rough_back.sheen.color_factor.x, 0.0)
+        && near(rough_back.sheen.color_factor.y, 0.0)
+        && near(rough_back.sheen.color_factor.z, 0.0));
+    assert(near(rough_back.sheen.roughness_factor, 1.0));
+
+    Material tex_back = stream.gltf.materials[m_tex];
+    assert(tex_back.has_sheen());
+    assert(near(tex_back.sheen.color_factor.x, 1.0) && near(tex_back.sheen.color_factor.z, 0.6));
+    assert(near(tex_back.sheen.roughness_factor, 0.35));
+    assert(tex_back.sheen.color_texture.source == (int)sheen_img);
+    assert(tex_back.sheen.color_texture.sampler == (int)sheen_samp);
+    assert(near(tex_back.sheen.color_texture.offset.x, 0.25) && near(tex_back.sheen.color_texture.offset.y, 0.5));
+    assert(near(tex_back.sheen.color_texture.scale.x, 2.0) && near(tex_back.sheen.color_texture.scale.y, 3.0));
+    assert(near(tex_back.sheen.color_texture.rotation, 0.5));
+    assert(tex_back.sheen.roughness_texture.source == (int)sheen_img);
+    assert(tex_back.sheen.roughness_texture.sampler == (int)sheen_samp);
+    assert(near(tex_back.sheen.roughness_texture.offset.x, 0.1) && near(tex_back.sheen.roughness_texture.scale.x, 4.0));
+
+    // load_material_images loads sheen image data on demand.
+    stream.load_material_images(m_tex)!!;
+    char[] loaded = stream.get_image_data(sheen_img)!!;
+    assert(loaded.len == 4 && loaded[0] == 10 && loaded[3] == 40);
+}
+
+fn void test_write_clearcoat_scalar_and_textured() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[3] cc_bytes = { 1, 2, 3 };
+    char[3] cc_norm_bytes = { 4, 5, 6 };
+    uint cc_img = builder.add_image("cc_rg", cc_bytes[..], ImageType.IMAGE_PNG);
+    uint cc_norm_img = builder.add_image("cc_norm", cc_norm_bytes[..], ImageType.IMAGE_PNG);
+    uint cc_tex = builder.add_texture(cc_img);
+    uint cc_norm_tex = builder.add_texture(cc_norm_img);
+
+    // Scalar-only clearcoat (integer factor 1, roughness default 0 omitted).
+    uint m_scalar = builder.add_material("lacquer");
+    builder.set_material_clearcoat(m_scalar, factor: 1.0);
+
+    // Textured clearcoat with shared factor+roughness texture, transformed normal map, and non-default scale.
+    WriteTextureRef norm_ref = gltf::texture_ref((int)cc_norm_tex);
+    norm_ref.offset = { 0.5, -0.25 };
+    norm_ref.scale = { 3, 3 };
+    norm_ref.rotation = 0.25;
+
+    uint m_tex = builder.add_material("car_paint");
+    builder.set_material_clearcoat(
+        m_tex,
+        factor: 0.85,
+        texture: gltf::texture_ref((int)cc_tex),
+        roughness_factor: 0.15,
+        roughness_texture: gltf::texture_ref((int)cc_tex),
+        normal_texture: norm_ref,
+        normal_scale: 0.65
+    );
+
+    // Default normal_scale (1.0) omitted; integer normal_scale (2.0) preserved via @num.
+    uint m_norm_default = builder.add_material("coat_norm_default");
+    builder.set_material_clearcoat(m_norm_default, factor: 0.5, normal_texture: gltf::texture_ref((int)cc_norm_tex));
+
+    uint m_norm_int = builder.add_material("coat_norm_int");
+    builder.set_material_clearcoat(
+        m_norm_int, factor: 0.5, normal_texture: gltf::texture_ref((int)cc_norm_tex), normal_scale: 2.0
+    );
+
+    assert(builder.any_texture_transform());
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(text.contains(`"clearcoatFactor":1`));
+    assert(count_of(text, `"clearcoatRoughnessFactor"`) == 1, "only m_tex has non-zero clearcoat roughness");
+    assert(text.contains(`"scale":0.6`));
+    assert(text.contains(`"scale":2`));
+    assert(text.contains(`"clearcoatNormalTexture":{"index":1}`), "default normal_scale 1.0 is omitted");
+    assert(text.contains(`"KHR_materials_clearcoat"`));
+    assert(text.contains(`"KHR_texture_transform"`));
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material scalar_back = stream.gltf.materials[m_scalar];
+    assert(scalar_back.has_clearcoat());
+    assert(near(scalar_back.clearcoat.factor, 1.0));
+    assert(near(scalar_back.clearcoat.roughness_factor, 0.0));
+    assert(near(scalar_back.clearcoat.normal_scale, 1.0));
+    assert(scalar_back.clearcoat.texture.source == -1);
+    assert(scalar_back.clearcoat.roughness_texture.source == -1);
+    assert(scalar_back.clearcoat.normal_texture.source == -1);
+
+    Material tex_back = stream.gltf.materials[m_tex];
+    assert(tex_back.has_clearcoat());
+    assert(near(tex_back.clearcoat.factor, 0.85));
+    assert(near(tex_back.clearcoat.roughness_factor, 0.15));
+    assert(tex_back.clearcoat.texture.source == (int)cc_img);
+    assert(tex_back.clearcoat.roughness_texture.source == (int)cc_img);
+    assert(tex_back.clearcoat.normal_texture.source == (int)cc_norm_img);
+    assert(near(tex_back.clearcoat.normal_scale, 0.65));
+    assert(near(tex_back.clearcoat.normal_texture.offset.x, 0.5)
+        && near(tex_back.clearcoat.normal_texture.offset.y, -0.25));
+    assert(near(tex_back.clearcoat.normal_texture.scale.x, 3.0)
+        && near(tex_back.clearcoat.normal_texture.rotation, 0.25));
+
+    assert(near(stream.gltf.materials[m_norm_default].clearcoat.normal_scale, 1.0));
+    assert(near(stream.gltf.materials[m_norm_int].clearcoat.normal_scale, 2.0));
+
+    // load_material_images loads clearcoat textures on demand.
+    stream.load_material_images(m_tex)!!;
+    char[] cc_loaded = stream.get_image_data(cc_img)!!;
+    char[] norm_loaded = stream.get_image_data(cc_norm_img)!!;
+    assert(cc_loaded.len == 3 && cc_loaded[0] == 1);
+    assert(norm_loaded.len == 3 && norm_loaded[0] == 4);
+}
+
+fn void test_write_unlit_and_exclusivity() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[3] bytes = { 7, 8, 9 };
+    uint tex = builder.add_texture(builder.add_image("t", bytes[..], ImageType.IMAGE_PNG));
+    WriteTextureRef transformed = gltf::texture_ref((int)tex);
+    transformed.scale = { 5, 5 };
+
+    uint mat = builder.add_material("ui_quad", base_color: { 0.2, 0.6, 1.0, 1.0 });
+    builder.set_material_sheen(mat, color_factor: { 0.5, 0.5, 0.5 }, color_texture: transformed, roughness_factor: 0.4);
+    builder.set_material_clearcoat(mat, factor: 0.9, normal_texture: transformed, normal_scale: 0.5);
+    builder.set_material_ior(mat, 1.33);
+    builder.set_material_unlit(mat);
+    builder.add_root(builder.add_node("root"));
+
+    // Unlit skips sheen, clearcoat, ior — so their transformed textures are not emitted either.
+    assert(!builder.any_texture_transform(), "skipped sheen/clearcoat transforms must not declare KHR_texture_transform");
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(text.contains(`"KHR_materials_unlit":{}`));
+    assert(count_of(text, `"KHR_materials_unlit"`) == 2, "declared once and used once");
+    assert(!text.contains(`"KHR_materials_sheen"`));
+    assert(!text.contains(`"KHR_materials_clearcoat"`));
+    assert(!text.contains(`"KHR_materials_ior"`));
+    assert(!text.contains(`"KHR_texture_transform"`));
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material back = stream.gltf.materials[mat];
+    assert(back.is_unlit());
+    assert(!back.has_sheen());
+    assert(!back.has_clearcoat());
+    assert(!back.has_ior && near(back.ior, 1.5));
+
+    // Clearing unlit re-enables sheen, clearcoat, ior, and their texture transforms.
+    builder.set_material_unlit(mat, false);
+    assert(builder.any_texture_transform());
+    DString lit_json = builder.to_json(mem);
+    defer lit_json.free();
+    String lit_text = lit_json.str_view();
+    assert(!lit_text.contains(`"KHR_materials_unlit"`));
+    assert(lit_text.contains(`"KHR_materials_sheen"`));
+    assert(lit_text.contains(`"KHR_materials_clearcoat"`));
+    assert(lit_text.contains(`"KHR_materials_ior"`));
+    assert(lit_text.contains(`"KHR_texture_transform"`));
+}
+
+fn void test_write_combined_material_extensions() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[3] bytes = { 1, 2, 3 };
+    uint tex = builder.add_texture(builder.add_image("map", bytes[..], ImageType.IMAGE_PNG));
+
+    // Material 0: emissive_strength + ior + sheen + clearcoat + CUSTOM_materials_layers together.
+    uint m_all = builder.add_material("layered_coat");
+    builder.set_material_maps(m_all, emissive_factor: { 0.5, 0.2, 0.1 });
+    builder.set_material_emissive_strength(m_all, 3.0);
+    builder.set_material_ior(m_all, 1.6);
+    builder.set_material_sheen(m_all, color_factor: { 0.4, 0.3, 0.2 }, roughness_factor: 0.6);
+    builder.set_material_clearcoat(m_all, factor: 0.7, texture: gltf::texture_ref((int)tex), roughness_factor: 0.2);
+    uint stack = builder.add_material_layers(m_all);
+    builder.add_layer(stack, gltf::material_layer("dust"));
+
+    // Material 1: unlit + emissive_strength + CUSTOM_materials_layers.
+    uint m_unlit = builder.add_material("unlit_layered");
+    builder.set_material_unlit(m_unlit);
+    builder.set_material_emissive_strength(m_unlit, 2.5);
+    uint stack2 = builder.add_material_layers(m_unlit);
+    builder.add_layer(stack2, gltf::material_layer("decal"));
+
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(text.contains(`"CUSTOM_materials_layers"`));
+    assert(text.contains(`"KHR_materials_emissive_strength"`));
+    assert(text.contains(`"KHR_materials_sheen"`));
+    assert(text.contains(`"KHR_materials_clearcoat"`));
+    assert(text.contains(`"KHR_materials_ior"`));
+    assert(text.contains(`"KHR_materials_unlit"`));
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material* all_back = stream.gltf.materials.get_ref(m_all);
+    assert(near(all_back.emissiveStrength, 3.0));
+    assert(all_back.has_ior && near(all_back.ior, 1.6));
+    assert(all_back.has_sheen() && near(all_back.sheen.color_factor.x, 0.4)
+        && near(all_back.sheen.roughness_factor, 0.6));
+    assert(all_back.has_clearcoat() && near(all_back.clearcoat.factor, 0.7)
+        && all_back.clearcoat.texture.source == 0 && near(all_back.clearcoat.roughness_factor, 0.2));
+    assert(!all_back.is_unlit());
+    assert(all_back.has_layers() && all_back.layers_ext.layers[0].name == "dust");
+
+    Material* unlit_back = stream.gltf.materials.get_ref(m_unlit);
+    assert(unlit_back.is_unlit());
+    assert(near(unlit_back.emissiveStrength, 2.5));
+    assert(unlit_back.has_layers() && unlit_back.layers_ext.layers[0].name == "decal");
+}
+
+fn void test_pbr_ext_defaults_omit_extensions() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    uint m_plain = builder.add_material("plain");
+    uint m_defaults = builder.add_material("explicit_defaults");
+    builder.set_material_emissive_strength(m_defaults, 1.0);
+    builder.set_material_ior(m_defaults, 1.5);
+    builder.set_material_unlit(m_defaults, false);
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(!text.contains(`"extensions"`));
+    assert(!text.contains(`"extensionsUsed"`));
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    for (uint i = 0; i < 2; i++) {
+        Material m = stream.gltf.materials[i];
+        assert(near(m.emissiveStrength, 1.0));
+        assert(!m.has_ior && near(m.ior, 1.5));
+        assert(!m.is_unlit());
+        assert(!m.has_sheen() && m.sheen.color_texture.source == -1 && m.sheen.roughness_texture.source == -1);
+        assert(!m.has_clearcoat() && m.clearcoat.texture.source == -1
+            && m.clearcoat.roughness_texture.source == -1
+            && m.clearcoat.normal_texture.source == -1
+            && near(m.clearcoat.normal_scale, 1.0));
+    }
+    assert(m_plain == 0 && m_defaults == 1);
+}
+
+fn void test_normalized_accessor_round_trip() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[12] color_bytes = { 255, 128, 0, 255,  0, 255, 128, 255,  64, 64, 64, 255 };
+    Vec3[3] positions = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+
+    uint pos_acc = builder.add_positions(positions[..]);
+    uint view_norm = builder.add_view(color_bytes[..], gltf::ARRAY_BUFFER_TARGET);
+    uint norm_acc = builder.add_accessor(view_norm, DataType.CHAR, AccessorType.VEC4, 3, normalized: true);
+    uint view_raw = builder.add_view(color_bytes[..], gltf::ARRAY_BUFFER_TARGET);
+    uint raw_acc = builder.add_accessor(view_raw, DataType.CHAR, AccessorType.VEC4, 3, normalized: false);
+
+    WriteAttribute[3] attrs = {
+        { .name = "POSITION", .accessor = pos_acc },
+        { .name = "COLOR_0", .accessor = norm_acc },
+        { .name = "COLOR_1", .accessor = raw_acc },
+    };
+    uint mesh = builder.add_mesh("Colored");
+    builder.add_primitive(mesh, attrs[..]);
+    builder.add_root(builder.add_node("Colored", mesh: (int)mesh));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    assert(count_of(json.str_view(), `"normalized":true`) == 1);
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    assert(!stream.gltf.accessors[pos_acc].normalize);
+    assert(stream.gltf.accessors[norm_acc].normalize, `"normalized":true must parse into Accessor.normalize`);
+    assert(!stream.gltf.accessors[raw_acc].normalize);
+
+    VertexLayout layout = stream.gltf.primitive_layout(stream.gltf.meshes[0].primitives[0]);
+    bool saw_norm = false;
+    bool saw_raw = false;
+    for (uint i = 0; i < layout.attribute_count; i++) {
+        if (layout.attributes[i].name == "COLOR_0") {
+            assert(layout.attributes[i].normalized);
+            saw_norm = true;
+        }
+        if (layout.attributes[i].name == "COLOR_1") {
+            assert(!layout.attributes[i].normalized);
+            saw_raw = true;
+        }
+    }
+    assert(saw_norm && saw_raw);
+}

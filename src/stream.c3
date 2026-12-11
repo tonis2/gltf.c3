@@ -468,6 +468,32 @@ fn void? GltfStream.load_material_images(&self, uint mat_index)
 	{
 		self.load_image((uint)mat.emissiveTexture.source)!;
 	}
+	if (mat.sheen.present)
+	{
+		if (mat.sheen.color_texture.source >= 0)
+		{
+			self.load_image((uint)mat.sheen.color_texture.source)!;
+		}
+		if (mat.sheen.roughness_texture.source >= 0)
+		{
+			self.load_image((uint)mat.sheen.roughness_texture.source)!;
+		}
+	}
+	if (mat.clearcoat.present)
+	{
+		if (mat.clearcoat.texture.source >= 0)
+		{
+			self.load_image((uint)mat.clearcoat.texture.source)!;
+		}
+		if (mat.clearcoat.roughness_texture.source >= 0)
+		{
+			self.load_image((uint)mat.clearcoat.roughness_texture.source)!;
+		}
+		if (mat.clearcoat.normal_texture.source >= 0)
+		{
+			self.load_image((uint)mat.clearcoat.normal_texture.source)!;
+		}
+	}
 }
 
 // --- Scene-level loading ---

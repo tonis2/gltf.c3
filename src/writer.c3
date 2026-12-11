@@ -527,6 +527,13 @@ struct WriteMaterial
 	bool double_sided;
 	AlphaMode alpha_mode;
 	float alpha_cutoff;
+	// Khronos PBR material extensions — see materials_pbr_ext.c3.
+	float emissive_strength;
+	bool has_ior;
+	float ior;
+	bool unlit;
+	WriteMaterialSheen sheen;
+	WriteMaterialClearcoat clearcoat;
 	// CUSTOM_materials_layers — index into GltfBuilder.material_layers, or -1.
 	// A slot rather than a list on every material, for the reason WriteNode's
 	// `physics` gives: a material carrying no layers must write no "extensions"
@@ -1472,6 +1479,12 @@ fn uint GltfBuilder.add_material(&self, String name, Vec4 base_color = { 1, 1, 1
 		.double_sided = double_sided,
 		.alpha_mode = alpha_mode,
 		.alpha_cutoff = alpha_cutoff,
+		.emissive_strength = 1.0f,
+		.has_ior = false,
+		.ior = 1.5f,
+		.unlit = false,
+		.sheen = default_write_sheen(),
+		.clearcoat = default_write_clearcoat(),
 		// CUSTOM_materials_layers — given one by add_material_layers, and only
 		// by it. A plain material carries none.
 		.layers = -1,
@@ -1616,6 +1629,7 @@ fn bool GltfBuilder.any_texture_transform(&self)
 		if (material.occlusion_texture.is_transformed()) return true;
 		if (material.emissive_texture.is_transformed()) return true;
 	}
+	if (any_pbr_ext_texture_transform(self)) return true;
 	return self.any_layer_texture_transform();
 }
 
@@ -2624,13 +2638,31 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 	bool uses_texture_transform = self.any_texture_transform();
 	bool uses_lights = self.lights.len() > 0;
 	bool uses_area_lights = self.area_lights.len() > 0;
+	// Khronos PBR material extensions — declared only when at least one
+	// material actually emits them (consistent with unlit exclusivity and
+	// default omission).
+	bool uses_emissive_strength = false;
+	bool uses_sheen = false;
+	bool uses_clearcoat = false;
+	bool uses_ior = false;
+	bool uses_unlit = false;
+	foreach (&material : self.materials)
+	{
+		if (material_emits_emissive_strength(material)) uses_emissive_strength = true;
+		if (material_emits_sheen(material)) uses_sheen = true;
+		if (material_emits_clearcoat(material)) uses_clearcoat = true;
+		if (material_emits_ior(material)) uses_ior = true;
+		if (material_emits_unlit(material)) uses_unlit = true;
+	}
 	// And whatever a caller declared by name. `use_extension` has why that door
 	// exists at all: an `image/ktx2` is CUSTOM_texture_ktx2 or KHR_texture_basisu
 	// depending on bytes this writer never reads.
 	bool uses_declared = self.extensions.len() > 0;
 
 	if (uses_shapes || uses_rigid_bodies || uses_instancing || uses_material_layers
-		|| uses_texture_transform || uses_lights || uses_area_lights || uses_declared)
+		|| uses_texture_transform || uses_lights || uses_area_lights
+		|| uses_emissive_strength || uses_sheen || uses_clearcoat || uses_ior || uses_unlit
+		|| uses_declared)
 	{
 		// A running "something is already there" rather than the pairwise
 		// conditions two extensions got away with. Three is where that stops
@@ -2677,6 +2709,36 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 		{
 			if (written) o.append_char(',');
 			append_json_string(o, AREA_LIGHT_EXTENSION);
+			written = true;
+		}
+		if (uses_emissive_strength)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, EMISSIVE_STRENGTH_EXTENSION);
+			written = true;
+		}
+		if (uses_sheen)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, MATERIALS_SHEEN_EXTENSION);
+			written = true;
+		}
+		if (uses_clearcoat)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, MATERIALS_CLEARCOAT_EXTENSION);
+			written = true;
+		}
+		if (uses_ior)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, MATERIALS_IOR_EXTENSION);
+			written = true;
+		}
+		if (uses_unlit)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, MATERIALS_UNLIT_EXTENSION);
 			written = true;
 		}
 		foreach (extension : self.extensions)
@@ -3028,7 +3090,7 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 	if (self.materials.len() > 0)
 	{
 		o.append_string(`,"materials":[`);
-		foreach (i, material : self.materials)
+		foreach (i, &material : self.materials)
 		{
 			if (i > 0) o.append_char(',');
 			o.append_char('{');
@@ -3100,11 +3162,16 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 				}
 			}
 			if (material.double_sided) o.append_string(`,"doubleSided":true`);
-			// CUSTOM_materials_layers — materials_layers.c3 writes the object.
-			if (material.layers >= 0)
+			if (material_has_any_extension(material))
 			{
 				o.append_string(`,"extensions":{`);
-				append_material_layers_json(o, self.material_layers.get_ref((uint)material.layers));
+				bool ext_wrote = append_material_pbr_ext_json(o, material);
+				// CUSTOM_materials_layers — materials_layers.c3 writes the object.
+				if (material.layers >= 0)
+				{
+					if (ext_wrote) o.append_char(',');
+					append_material_layers_json(o, self.material_layers.get_ref((uint)material.layers));
+				}
 				o.append_char('}');
 			}
 			o.append_char('}');

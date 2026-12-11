@@ -356,6 +356,13 @@ struct Material
 	TextureInfo baseColorTexture;
 	TextureInfo metallicRoughnessTexture;
 
+	// Khronos PBR material extensions — see materials_pbr_ext.c3.
+	bool has_ior;
+	float ior;
+	bool unlit;
+	MaterialSheen sheen;
+	MaterialClearcoat clearcoat;
+
 	// CUSTOM_materials_layers extension — see materials_layers.c3.
 	MaterialLayers layers_ext;
 }
@@ -844,7 +851,7 @@ fn void Accessor.from_json(&self, Object* json)
 	int? mode = json.get_int("mode");
 	int? dataType = json.get_int("componentType");
 	String? objectType = json.get_string("type");
-	Object*? normalize = json.get("normalize");
+	Object*? normalize = json.get("normalized");
 	Object*? min = json.get("min");
 	Object*? max = json.get("max");
 
@@ -1129,9 +1136,14 @@ fn void? Material.from_json(&self, Object* json, Gltf data)
 	// core factor is clamped to; absent means the 1.0 set above.
 	@when_extended(json, EMISSIVE_STRENGTH_EXTENSION ; Object* extension)
 	{
-		double? strength = extension.get_float("emissiveStrength");
-		if (try strength) self.emissiveStrength = (float)strength;
+		if (try strength = extension.get("emissiveStrength") && is_json_number(strength))
+		{
+			self.emissiveStrength = (float)@num(strength);
+		}
 	};
+
+	// Khronos PBR material extensions (sheen, clearcoat, ior, unlit) — see materials_pbr_ext.c3.
+	parse_material_pbr_extensions(self, json, &data);
 
 	if (try alphaMode)
 	{
