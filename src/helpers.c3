@@ -149,6 +149,26 @@ fn Aabb Aabb.transform(self, Matrix4f mat)
 	return { new_min, new_max };
 }
 
+<*
+ Dequantize a single accessor component value according to glTF 2.0 normalization rules.
+
+ @param self : "Accessor describing component type and normalization flag"
+ @param raw : "Raw un-normalized component value (e.g. from accessor min/max or integer buffer)"
+ @return "Dequantized float value"
+*>
+fn float Accessor.dequantize_component(self, float raw) @inline
+{
+	if (!self.normalize) return raw;
+	switch (self.data_type)
+	{
+		case DataType.ICHAR:  return math::max(raw / 127.0f, -1.0f);
+		case DataType.CHAR:   return raw / 255.0f;
+		case DataType.SHORT:  return math::max(raw / 32767.0f, -1.0f);
+		case DataType.USHORT: return raw / 65535.0f;
+		default:              return raw;
+	}
+}
+
 // Get AABB from a primitive's POSITION accessor min/max
 fn Aabb Gltf.primitive_aabb(&self, Primitive primitive)
 {
@@ -156,7 +176,22 @@ fn Aabb Gltf.primitive_aabb(&self, Primitive primitive)
 	if (try pos_attr)
 	{
 		Accessor acc = self.accessors[pos_attr];
-		return { .min = acc.min.xyz, .max = acc.max.xyz };
+		if (!acc.normalize || acc.data_type == DataType.FLOAT)
+		{
+			return { .min = acc.min.xyz, .max = acc.max.xyz };
+		}
+		return {
+			.min = {
+				acc.dequantize_component(acc.min[0]),
+				acc.dequantize_component(acc.min[1]),
+				acc.dequantize_component(acc.min[2]),
+			},
+			.max = {
+				acc.dequantize_component(acc.max[0]),
+				acc.dequantize_component(acc.max[1]),
+				acc.dequantize_component(acc.max[2]),
+			},
+		};
 	}
 	return { };
 }

@@ -858,6 +858,7 @@ fn void Accessor.from_json(&self, Object* json)
 	int? dataType = json.get_int("componentType");
 	String? objectType = json.get_string("type");
 	Object*? normalize = json.get("normalized");
+	if (catch normalize) normalize = json.get("normalize");
 	Object*? min = json.get("min");
 	Object*? max = json.get("max");
 

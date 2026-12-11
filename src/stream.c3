@@ -967,6 +967,149 @@ fn void GltfStream.debug_buffer(GltfStream* self, Accessor accessor)
 	io::printf(" \n _______ \n");
 }
 
+// --- Quantization-aware vertex attribute readers ---
+
+fn char* GltfStream.accessor_elem_ptr(&self, Accessor accessor, sz index) @inline
+{
+	BufferView bufferView = self.gltf.bufferViews[accessor.view];
+	sz index_offset       = bufferView.byteStride > 0 ? bufferView.byteStride : accessor.stride();
+	sz start_offset       = accessor.offset + bufferView.offset;
+	BufferSlot* slot      = &self.buffer_slots[bufferView.buffer];
+	return slot.ptr + start_offset + (index * index_offset);
+}
+
+<*
+ Read a `Vec2` vertex attribute element, decoding integer `KHR_mesh_quantization` streams.
+
+ @param [&in] self : "Loaded glTF stream"
+ @param accessor : "Attribute accessor (VEC2)"
+ @param index : "Element index"
+ @return "Decoded float2 attribute value"
+*>
+fn Vec2 GltfStream.read_vec2(&self, Accessor accessor, sz index) @inline
+{
+	char* p = self.accessor_elem_ptr(accessor, index);
+	switch (accessor.data_type)
+	{
+		case DataType.FLOAT:
+			return bitcast(*(char[Vec2::size]*)p, Vec2);
+		case DataType.SHORT:
+			short[<2>] c = bitcast(*(char[short[<2>]::size]*)p, short[<2>]);
+			return { accessor.dequantize_component((float)c[0]), accessor.dequantize_component((float)c[1]) };
+		case DataType.USHORT:
+			ushort[<2>] c = bitcast(*(char[ushort[<2>]::size]*)p, ushort[<2>]);
+			return { accessor.dequantize_component((float)c[0]), accessor.dequantize_component((float)c[1]) };
+		case DataType.ICHAR:
+			ichar[<2>] c = bitcast(*(char[ichar[<2>]::size]*)p, ichar[<2>]);
+			return { accessor.dequantize_component((float)c[0]), accessor.dequantize_component((float)c[1]) };
+		case DataType.CHAR:
+			char[<2>] c = bitcast(*(char[char[<2>]::size]*)p, char[<2>]);
+			return { accessor.dequantize_component((float)c[0]), accessor.dequantize_component((float)c[1]) };
+		default:
+			return bitcast(*(char[Vec2::size]*)p, Vec2);
+	}
+}
+
+<*
+ Read a `Vec3` vertex attribute element, decoding integer `KHR_mesh_quantization` streams.
+
+ @param [&in] self : "Loaded glTF stream"
+ @param accessor : "Attribute accessor (VEC3)"
+ @param index : "Element index"
+ @return "Decoded float3 attribute value"
+*>
+fn Vec3 GltfStream.read_vec3(&self, Accessor accessor, sz index) @inline
+{
+	char* p = self.accessor_elem_ptr(accessor, index);
+	switch (accessor.data_type)
+	{
+		case DataType.FLOAT:
+			return bitcast(*(char[Vec3::size]*)p, Vec3);
+		case DataType.SHORT:
+			short[<3>] c = bitcast(*(char[short[<3>]::size]*)p, short[<3>]);
+			return {
+				accessor.dequantize_component((float)c[0]),
+				accessor.dequantize_component((float)c[1]),
+				accessor.dequantize_component((float)c[2]),
+			};
+		case DataType.USHORT:
+			ushort[<3>] c = bitcast(*(char[ushort[<3>]::size]*)p, ushort[<3>]);
+			return {
+				accessor.dequantize_component((float)c[0]),
+				accessor.dequantize_component((float)c[1]),
+				accessor.dequantize_component((float)c[2]),
+			};
+		case DataType.ICHAR:
+			ichar[<3>] c = bitcast(*(char[ichar[<3>]::size]*)p, ichar[<3>]);
+			return {
+				accessor.dequantize_component((float)c[0]),
+				accessor.dequantize_component((float)c[1]),
+				accessor.dequantize_component((float)c[2]),
+			};
+		case DataType.CHAR:
+			char[<3>] c = bitcast(*(char[char[<3>]::size]*)p, char[<3>]);
+			return {
+				accessor.dequantize_component((float)c[0]),
+				accessor.dequantize_component((float)c[1]),
+				accessor.dequantize_component((float)c[2]),
+			};
+		default:
+			return bitcast(*(char[Vec3::size]*)p, Vec3);
+	}
+}
+
+<*
+ Read a `Vec4` vertex attribute element, decoding integer `KHR_mesh_quantization` streams.
+
+ @param [&in] self : "Loaded glTF stream"
+ @param accessor : "Attribute accessor (VEC4)"
+ @param index : "Element index"
+ @return "Decoded float4 attribute value"
+*>
+fn Vec4 GltfStream.read_vec4(&self, Accessor accessor, sz index) @inline
+{
+	char* p = self.accessor_elem_ptr(accessor, index);
+	switch (accessor.data_type)
+	{
+		case DataType.FLOAT:
+			return bitcast(*(char[Vec4::size]*)p, Vec4);
+		case DataType.SHORT:
+			short[<4>] c = bitcast(*(char[short[<4>]::size]*)p, short[<4>]);
+			return {
+				accessor.dequantize_component((float)c[0]),
+				accessor.dequantize_component((float)c[1]),
+				accessor.dequantize_component((float)c[2]),
+				accessor.dequantize_component((float)c[3]),
+			};
+		case DataType.USHORT:
+			ushort[<4>] c = bitcast(*(char[ushort[<4>]::size]*)p, ushort[<4>]);
+			return {
+				accessor.dequantize_component((float)c[0]),
+				accessor.dequantize_component((float)c[1]),
+				accessor.dequantize_component((float)c[2]),
+				accessor.dequantize_component((float)c[3]),
+			};
+		case DataType.ICHAR:
+			ichar[<4>] c = bitcast(*(char[ichar[<4>]::size]*)p, ichar[<4>]);
+			return {
+				accessor.dequantize_component((float)c[0]),
+				accessor.dequantize_component((float)c[1]),
+				accessor.dequantize_component((float)c[2]),
+				accessor.dequantize_component((float)c[3]),
+			};
+		case DataType.CHAR:
+			char[<4>] c = bitcast(*(char[char[<4>]::size]*)p, char[<4>]);
+			return {
+				accessor.dequantize_component((float)c[0]),
+				accessor.dequantize_component((float)c[1]),
+				accessor.dequantize_component((float)c[2]),
+				accessor.dequantize_component((float)c[3]),
+			};
+		default:
+			return bitcast(*(char[Vec4::size]*)p, Vec4);
+	}
+}
+
 // --- Vertex attribute extraction macros ---
 
 macro void GltfStream.@each_position(&self, Primitive primitive; @callback(Vec3 position, sz index))
@@ -977,7 +1120,7 @@ macro void GltfStream.@each_position(&self, Primitive primitive; @callback(Vec3 
 		Accessor accessor = self.gltf.accessors[attr];
 		for (sz i = 0; i < accessor.count; i++)
 		{
-			@callback(self.@cast_buffer(accessor, i, Vec3), i);
+			@callback(self.read_vec3(accessor, i), i);
 		}
 	}
 }
@@ -990,7 +1133,7 @@ macro void GltfStream.@each_normal(&self, Primitive primitive; @callback(Vec3 no
 		Accessor accessor = self.gltf.accessors[attr];
 		for (sz i = 0; i < accessor.count; i++)
 		{
-			@callback(self.@cast_buffer(accessor, i, Vec3), i);
+			@callback(self.read_vec3(accessor, i), i);
 		}
 	}
 }
@@ -1003,7 +1146,7 @@ macro void GltfStream.@each_tangent(&self, Primitive primitive; @callback(Vec4 t
 		Accessor accessor = self.gltf.accessors[attr];
 		for (sz i = 0; i < accessor.count; i++)
 		{
-			@callback(self.@cast_buffer(accessor, i, Vec4), i);
+			@callback(self.read_vec4(accessor, i), i);
 		}
 	}
 }
@@ -1017,7 +1160,7 @@ macro void GltfStream.@each_texcoord(&self, Primitive primitive, uint set; @call
 		Accessor accessor = self.gltf.accessors[attr];
 		for (sz i = 0; i < accessor.count; i++)
 		{
-			@callback(self.@cast_buffer(accessor, i, Vec2), i);
+			@callback(self.read_vec2(accessor, i), i);
 		}
 	}
 }
@@ -1031,7 +1174,7 @@ macro void GltfStream.@each_color(&self, Primitive primitive, uint set; @callbac
 		Accessor accessor = self.gltf.accessors[attr];
 		for (sz i = 0; i < accessor.count; i++)
 		{
-			@callback(self.@cast_buffer(accessor, i, Vec4), i);
+			@callback(self.read_vec4(accessor, i), i);
 		}
 	}
 }
