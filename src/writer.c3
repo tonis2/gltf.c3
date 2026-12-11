@@ -534,6 +534,11 @@ struct WriteMaterial
 	bool unlit;
 	WriteMaterialSheen sheen;
 	WriteMaterialClearcoat clearcoat;
+	WriteMaterialAnisotropy anisotropy;
+	WriteMaterialSpecular specular;
+	WriteMaterialTransmission transmission;
+	WriteMaterialVolume volume;
+	float dispersion;
 	// CUSTOM_materials_layers — index into GltfBuilder.material_layers, or -1.
 	// A slot rather than a list on every material, for the reason WriteNode's
 	// `physics` gives: a material carrying no layers must write no "extensions"
@@ -1485,6 +1490,11 @@ fn uint GltfBuilder.add_material(&self, String name, Vec4 base_color = { 1, 1, 1
 		.unlit = false,
 		.sheen = default_write_sheen(),
 		.clearcoat = default_write_clearcoat(),
+		.anisotropy = default_write_anisotropy(),
+		.specular = default_write_specular(),
+		.transmission = default_write_transmission(),
+		.volume = default_write_volume(),
+		.dispersion = 0.0f,
 		// CUSTOM_materials_layers — given one by add_material_layers, and only
 		// by it. A plain material carries none.
 		.layers = -1,
@@ -2646,6 +2656,11 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 	bool uses_clearcoat = false;
 	bool uses_ior = false;
 	bool uses_unlit = false;
+	bool uses_anisotropy = false;
+	bool uses_specular = false;
+	bool uses_transmission = false;
+	bool uses_volume = false;
+	bool uses_dispersion = false;
 	foreach (&material : self.materials)
 	{
 		if (material_emits_emissive_strength(material)) uses_emissive_strength = true;
@@ -2653,6 +2668,11 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 		if (material_emits_clearcoat(material)) uses_clearcoat = true;
 		if (material_emits_ior(material)) uses_ior = true;
 		if (material_emits_unlit(material)) uses_unlit = true;
+		if (material_emits_anisotropy(material)) uses_anisotropy = true;
+		if (material_emits_specular(material)) uses_specular = true;
+		if (material_emits_transmission(material)) uses_transmission = true;
+		if (material_emits_volume(material)) uses_volume = true;
+		if (material_emits_dispersion(material)) uses_dispersion = true;
 	}
 	// And whatever a caller declared by name. `use_extension` has why that door
 	// exists at all: an `image/ktx2` is CUSTOM_texture_ktx2 or KHR_texture_basisu
@@ -2662,6 +2682,7 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 	if (uses_shapes || uses_rigid_bodies || uses_instancing || uses_material_layers
 		|| uses_texture_transform || uses_lights || uses_area_lights
 		|| uses_emissive_strength || uses_sheen || uses_clearcoat || uses_ior || uses_unlit
+		|| uses_anisotropy || uses_specular || uses_transmission || uses_volume || uses_dispersion
 		|| uses_declared)
 	{
 		// A running "something is already there" rather than the pairwise
@@ -2739,6 +2760,36 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 		{
 			if (written) o.append_char(',');
 			append_json_string(o, MATERIALS_UNLIT_EXTENSION);
+			written = true;
+		}
+		if (uses_anisotropy)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, MATERIALS_ANISOTROPY_EXTENSION);
+			written = true;
+		}
+		if (uses_specular)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, MATERIALS_SPECULAR_EXTENSION);
+			written = true;
+		}
+		if (uses_transmission)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, MATERIALS_TRANSMISSION_EXTENSION);
+			written = true;
+		}
+		if (uses_volume)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, MATERIALS_VOLUME_EXTENSION);
+			written = true;
+		}
+		if (uses_dispersion)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, MATERIALS_DISPERSION_EXTENSION);
 			written = true;
 		}
 		foreach (extension : self.extensions)

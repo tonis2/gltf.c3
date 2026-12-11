@@ -1910,6 +1910,7 @@ fn void test_pbr_ext_defaults_omit_extensions() {
     builder.set_material_emissive_strength(m_defaults, 1.0);
     builder.set_material_ior(m_defaults, 1.5);
     builder.set_material_unlit(m_defaults, false);
+    builder.set_material_dispersion(m_defaults, 0.0);
     builder.add_root(builder.add_node("root"));
 
     DString json = builder.to_json(mem);
@@ -1935,8 +1936,582 @@ fn void test_pbr_ext_defaults_omit_extensions() {
             && m.clearcoat.roughness_texture.source == -1
             && m.clearcoat.normal_texture.source == -1
             && near(m.clearcoat.normal_scale, 1.0));
+        assert(!m.has_anisotropy() && near(m.anisotropy.strength, 0.0)
+            && near(m.anisotropy.rotation, 0.0) && m.anisotropy.texture.source == -1);
+        assert(!m.has_specular() && near(m.specular.factor, 1.0)
+            && near(m.specular.color_factor.x, 1.0) && near(m.specular.color_factor.y, 1.0)
+            && near(m.specular.color_factor.z, 1.0)
+            && m.specular.color_texture.source == -1 && m.specular.texture.source == -1);
+        assert(!m.has_transmission() && near(m.transmission.factor, 0.0)
+            && m.transmission.texture.source == -1);
+        assert(!m.has_volume() && near(m.volume.thickness_factor, 0.0)
+            && near(m.volume.attenuation_distance, 0.0)
+            && near(m.volume.attenuation_color.x, 1.0) && near(m.volume.attenuation_color.y, 1.0)
+            && near(m.volume.attenuation_color.z, 1.0)
+            && m.volume.thickness_texture.source == -1);
+        assert(!m.has_dispersion && !m.is_dispersive() && near(m.dispersion, 0.0));
     }
     assert(m_plain == 0 && m_defaults == 1);
+}
+
+// --- Khronos PBR material extensions (Phase 2) ---
+
+fn void test_write_anisotropy_scalar_and_textured() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[4] aniso_bytes = { 12, 34, 56, 78 };
+    uint aniso_img = builder.add_image("aniso_rgb", aniso_bytes[..], ImageType.IMAGE_PNG);
+    uint aniso_samp = builder.add_texture_sampler(mag: LINEAR, wrap_s: MIRRORED_REPEAT);
+    uint aniso_tex = builder.add_texture(aniso_img, sampler: (int)aniso_samp);
+
+    // Scalar strength only: default rotation 0.0 omitted.
+    uint m_scalar = builder.add_material("brushed_steel");
+    builder.set_material_anisotropy(m_scalar, strength: 0.75);
+
+    // Integer strength + integer rotation to verify @num handles JSON integers.
+    uint m_int = builder.add_material("turned_brass");
+    builder.set_material_anisotropy(m_int, strength: 1.0, rotation: 2.0);
+
+    // All-default enabled anisotropy emits empty object and reads back present.
+    uint m_empty = builder.add_material("aniso_empty");
+    builder.set_material_anisotropy(m_empty);
+
+    // Textured anisotropy with negative rotation and KHR_texture_transform.
+    WriteTextureRef tex_ref = gltf::texture_ref((int)aniso_tex);
+    tex_ref.offset = { 0.25, -0.5 };
+    tex_ref.scale = { 2, 4 };
+    tex_ref.rotation = 0.75;
+
+    uint m_tex = builder.add_material("radial_metal");
+    builder.set_material_anisotropy(m_tex, strength: 0.6, rotation: -1.25, texture: tex_ref);
+
+    assert(builder.any_texture_transform(), "transformed anisotropy texture must trigger KHR_texture_transform");
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(count_of(text, `"KHR_materials_anisotropy"`) == 5, "declared once + 4 materials");
+    assert(text.contains(`"KHR_texture_transform"`));
+    assert(text.contains(`"KHR_materials_anisotropy":{}`));
+    assert(count_of(text, `"anisotropyStrength"`) == 3, "m_empty omits default strength 0");
+    assert(count_of(text, `"anisotropyRotation"`) == 2, "m_scalar and m_empty omit default rotation 0");
+    assert(text.contains(`"anisotropyStrength":1`));
+    assert(text.contains(`"anisotropyRotation":2`));
+    assert(count_of(text, `"anisotropyTexture"`) == 1);
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material scalar_back = stream.gltf.materials[m_scalar];
+    assert(scalar_back.has_anisotropy());
+    assert(near(scalar_back.anisotropy.strength, 0.75));
+    assert(near(scalar_back.anisotropy.rotation, 0.0));
+    assert(scalar_back.anisotropy.texture.source == -1 && scalar_back.anisotropy.texture.sampler == -1);
+
+    Material int_back = stream.gltf.materials[m_int];
+    assert(int_back.has_anisotropy());
+    assert(near(int_back.anisotropy.strength, 1.0));
+    assert(near(int_back.anisotropy.rotation, 2.0));
+
+    Material empty_back = stream.gltf.materials[m_empty];
+    assert(empty_back.has_anisotropy());
+    assert(near(empty_back.anisotropy.strength, 0.0) && near(empty_back.anisotropy.rotation, 0.0));
+    assert(empty_back.anisotropy.texture.source == -1);
+
+    Material tex_back = stream.gltf.materials[m_tex];
+    assert(tex_back.has_anisotropy());
+    assert(near(tex_back.anisotropy.strength, 0.6));
+    assert(near(tex_back.anisotropy.rotation, -1.25));
+    assert(tex_back.anisotropy.texture.source == (int)aniso_img);
+    assert(tex_back.anisotropy.texture.sampler == (int)aniso_samp);
+    assert(near(tex_back.anisotropy.texture.offset.x, 0.25) && near(tex_back.anisotropy.texture.offset.y, -0.5));
+    assert(near(tex_back.anisotropy.texture.scale.x, 2.0) && near(tex_back.anisotropy.texture.scale.y, 4.0));
+    assert(near(tex_back.anisotropy.texture.rotation, 0.75));
+
+    stream.load_material_images(m_tex)!!;
+    char[] loaded = stream.get_image_data(aniso_img)!!;
+    assert(loaded.len == 4 && loaded[0] == 12 && loaded[3] == 78);
+}
+
+fn void test_write_specular_scalar_and_textured() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[4] shared_bytes = { 21, 22, 23, 24 };
+    char[3] factor_bytes = { 31, 32, 33 };
+    uint shared_img = builder.add_image("spec_rgba", shared_bytes[..], ImageType.IMAGE_PNG);
+    uint factor_img = builder.add_image("spec_a", factor_bytes[..], ImageType.IMAGE_PNG);
+    uint samp = builder.add_texture_sampler(mag: NEAREST, wrap_s: CLAMP_TO_EDGE);
+    uint shared_tex = builder.add_texture(shared_img, sampler: (int)samp);
+    uint factor_tex = builder.add_texture(factor_img);
+
+    // Factor-only specular (integer 0): default white color_factor {1,1,1} omitted.
+    uint m_zero = builder.add_material("matte_plastic");
+    builder.set_material_specular(m_zero, factor: 0.0);
+
+    // Color-only specular with HDR component > 1.0: default factor 1.0 omitted.
+    uint m_color = builder.add_material("tinted_spec");
+    builder.set_material_specular(m_color, color_factor: { 2.0, 0.5, 0.0 });
+
+    // Shared RGBA texture for both color_texture and texture, each with its own transform.
+    WriteTextureRef color_ref = gltf::texture_ref((int)shared_tex);
+    color_ref.offset = { 0.1, 0.2 };
+    color_ref.scale = { 2, 3 };
+    color_ref.rotation = 0.5;
+
+    WriteTextureRef fac_ref = gltf::texture_ref((int)shared_tex);
+    fac_ref.offset = { 0.3, 0.4 };
+    fac_ref.scale = { 4, 5 };
+
+    uint m_shared = builder.add_material("shared_spec");
+    builder.set_material_specular(
+        m_shared,
+        factor: 0.65,
+        texture: fac_ref,
+        color_factor: { 0.9, 0.7, 0.5 },
+        color_texture: color_ref
+    );
+
+    // Separate images for color_texture and texture so load_material_images loads both.
+    uint m_sep = builder.add_material("separate_spec");
+    builder.set_material_specular(
+        m_sep,
+        factor: 0.8,
+        texture: gltf::texture_ref((int)factor_tex),
+        color_factor: { 1.0, 0.9, 0.8 },
+        color_texture: gltf::texture_ref((int)shared_tex)
+    );
+
+    assert(builder.any_texture_transform(), "transformed specular textures must trigger KHR_texture_transform");
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(count_of(text, `"KHR_materials_specular"`) == 5, "declared once + 4 materials");
+    assert(text.contains(`"KHR_texture_transform"`));
+    assert(text.contains(`"specularFactor":0`));
+    assert(count_of(text, `"specularFactor"`) == 3, "m_color omits default factor 1.0");
+    assert(count_of(text, `"specularColorFactor"`) == 3, "m_zero omits default {1,1,1}");
+    assert(count_of(text, `"specularTexture"`) == 2);
+    assert(count_of(text, `"specularColorTexture"`) == 2);
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material zero_back = stream.gltf.materials[m_zero];
+    assert(zero_back.has_specular());
+    assert(near(zero_back.specular.factor, 0.0));
+    assert(near(zero_back.specular.color_factor.x, 1.0)
+        && near(zero_back.specular.color_factor.y, 1.0)
+        && near(zero_back.specular.color_factor.z, 1.0));
+    assert(zero_back.specular.color_texture.source == -1 && zero_back.specular.texture.source == -1);
+
+    Material color_back = stream.gltf.materials[m_color];
+    assert(color_back.has_specular());
+    assert(near(color_back.specular.factor, 1.0));
+    assert(near(color_back.specular.color_factor.x, 2.0)
+        && near(color_back.specular.color_factor.y, 0.5)
+        && near(color_back.specular.color_factor.z, 0.0));
+    assert(color_back.specular.color_texture.source == -1 && color_back.specular.texture.source == -1);
+
+    Material shared_back = stream.gltf.materials[m_shared];
+    assert(shared_back.has_specular());
+    assert(near(shared_back.specular.factor, 0.65));
+    assert(near(shared_back.specular.color_factor.x, 0.9)
+        && near(shared_back.specular.color_factor.y, 0.7)
+        && near(shared_back.specular.color_factor.z, 0.5));
+    assert(shared_back.specular.color_texture.source == (int)shared_img);
+    assert(shared_back.specular.color_texture.sampler == (int)samp);
+    assert(near(shared_back.specular.color_texture.offset.x, 0.1)
+        && near(shared_back.specular.color_texture.offset.y, 0.2));
+    assert(near(shared_back.specular.color_texture.scale.x, 2.0)
+        && near(shared_back.specular.color_texture.scale.y, 3.0));
+    assert(near(shared_back.specular.color_texture.rotation, 0.5));
+    assert(shared_back.specular.texture.source == (int)shared_img);
+    assert(shared_back.specular.texture.sampler == (int)samp);
+    assert(near(shared_back.specular.texture.offset.x, 0.3)
+        && near(shared_back.specular.texture.scale.y, 5.0));
+
+    stream.load_material_images(m_sep)!!;
+    char[] loaded_color = stream.get_image_data(shared_img)!!;
+    char[] loaded_factor = stream.get_image_data(factor_img)!!;
+    assert(loaded_color.len == 4 && loaded_color[0] == 21);
+    assert(loaded_factor.len == 3 && loaded_factor[0] == 31);
+}
+
+fn void test_write_transmission_scalar_and_textured() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[3] trans_bytes = { 41, 42, 43 };
+    uint trans_img = builder.add_image("trans_r", trans_bytes[..], ImageType.IMAGE_PNG);
+    uint trans_samp = builder.add_texture_sampler(wrap_s: CLAMP_TO_EDGE, wrap_t: CLAMP_TO_EDGE);
+    uint trans_tex = builder.add_texture(trans_img, sampler: (int)trans_samp);
+
+    // Scalar-only transmission (integer 1).
+    uint m_clear = builder.add_material("clear_glass");
+    builder.set_material_transmission(m_clear, factor: 1.0);
+
+    // Texture-only with default factor 0.0 omitted.
+    uint m_tex_def = builder.add_material("trans_default_factor");
+    builder.set_material_transmission(m_tex_def, texture: gltf::texture_ref((int)trans_tex));
+
+    // Factor + transformed texture.
+    WriteTextureRef trans_ref = gltf::texture_ref((int)trans_tex);
+    trans_ref.offset = { 0.5, 0.25 };
+    trans_ref.scale = { 3, 2 };
+    trans_ref.rotation = 0.25;
+
+    uint m_frosted = builder.add_material("frosted_glass");
+    builder.set_material_transmission(m_frosted, factor: 0.85, texture: trans_ref);
+
+    assert(builder.any_texture_transform(), "transformed transmission texture must trigger KHR_texture_transform");
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(count_of(text, `"KHR_materials_transmission"`) == 4, "declared once + 3 materials");
+    assert(text.contains(`"KHR_texture_transform"`));
+    assert(text.contains(`"transmissionFactor":1`));
+    assert(count_of(text, `"transmissionFactor"`) == 2, "m_tex_def omits default factor 0.0");
+    assert(count_of(text, `"transmissionTexture"`) == 2);
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material clear_back = stream.gltf.materials[m_clear];
+    assert(clear_back.has_transmission());
+    assert(near(clear_back.transmission.factor, 1.0));
+    assert(clear_back.transmission.texture.source == -1);
+
+    Material def_back = stream.gltf.materials[m_tex_def];
+    assert(def_back.has_transmission());
+    assert(near(def_back.transmission.factor, 0.0));
+    assert(def_back.transmission.texture.source == (int)trans_img);
+
+    Material frosted_back = stream.gltf.materials[m_frosted];
+    assert(frosted_back.has_transmission());
+    assert(near(frosted_back.transmission.factor, 0.85));
+    assert(frosted_back.transmission.texture.source == (int)trans_img);
+    assert(frosted_back.transmission.texture.sampler == (int)trans_samp);
+    assert(near(frosted_back.transmission.texture.offset.x, 0.5)
+        && near(frosted_back.transmission.texture.offset.y, 0.25));
+    assert(near(frosted_back.transmission.texture.scale.x, 3.0)
+        && near(frosted_back.transmission.texture.scale.y, 2.0));
+    assert(near(frosted_back.transmission.texture.rotation, 0.25));
+
+    stream.load_material_images(m_frosted)!!;
+    char[] loaded = stream.get_image_data(trans_img)!!;
+    assert(loaded.len == 3 && loaded[0] == 41 && loaded[2] == 43);
+}
+
+fn void test_write_volume_scalar_and_textured() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[3] thick_bytes = { 51, 52, 53 };
+    uint thick_img = builder.add_image("thick_g", thick_bytes[..], ImageType.IMAGE_PNG);
+    uint thick_samp = builder.add_texture_sampler(mag: LINEAR, wrap_t: MIRRORED_REPEAT);
+    uint thick_tex = builder.add_texture(thick_img, sampler: (int)thick_samp);
+
+    // Attenuation distance <= 0 (0, negative, and +inf) must be omitted as +infinity.
+    uint m_inf_zero = builder.add_material("vol_inf_zero");
+    builder.set_material_volume(m_inf_zero, thickness_factor: 0.05, attenuation_distance: 0.0);
+
+    uint m_inf_neg = builder.add_material("vol_inf_neg");
+    builder.set_material_volume(
+        m_inf_neg, thickness_factor: 0.1, attenuation_distance: -2.0, attenuation_color: { 0.8, 0.9, 1.0 }
+    );
+
+    uint m_inf_nonfinite = builder.add_material("vol_inf_nonfinite");
+    builder.set_material_volume(m_inf_nonfinite, thickness_factor: 2.0, attenuation_distance: float::inf);
+
+    // Full textured volume with integer attenuation_distance and KHR_texture_transform.
+    WriteTextureRef thick_ref = gltf::texture_ref((int)thick_tex);
+    thick_ref.offset = { -0.25, 0.5 };
+    thick_ref.scale = { 2, 2 };
+    thick_ref.rotation = 0.5;
+
+    uint m_emerald = builder.add_material("emerald");
+    builder.set_material_volume(
+        m_emerald,
+        thickness_factor: 0.35,
+        thickness_texture: thick_ref,
+        attenuation_distance: 5.0,
+        attenuation_color: { 0.1, 0.85, 0.4 }
+    );
+
+    assert(builder.any_texture_transform(), "transformed volume thickness texture must trigger KHR_texture_transform");
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(count_of(text, `"KHR_materials_volume"`) == 5, "declared once + 4 materials");
+    assert(text.contains(`"KHR_texture_transform"`));
+    assert(text.contains(`"thicknessFactor":2`));
+    assert(text.contains(`"attenuationDistance":5`));
+    assert(count_of(text, `"attenuationDistance"`) == 1, "zero, negative, and +inf attenuationDistance must be omitted");
+    assert(count_of(text, `"attenuationColor"`) == 2, "default white attenuationColor {1,1,1} must be omitted");
+    assert(count_of(text, `"thicknessTexture"`) == 1);
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material inf_zero_back = stream.gltf.materials[m_inf_zero];
+    assert(inf_zero_back.has_volume());
+    assert(near(inf_zero_back.volume.thickness_factor, 0.05));
+    assert(near(inf_zero_back.volume.attenuation_distance, 0.0));
+    assert(near(inf_zero_back.volume.attenuation_color.x, 1.0)
+        && near(inf_zero_back.volume.attenuation_color.y, 1.0)
+        && near(inf_zero_back.volume.attenuation_color.z, 1.0));
+    assert(inf_zero_back.volume.thickness_texture.source == -1);
+
+    Material inf_neg_back = stream.gltf.materials[m_inf_neg];
+    assert(inf_neg_back.has_volume());
+    assert(near(inf_neg_back.volume.attenuation_distance, 0.0));
+    assert(near(inf_neg_back.volume.attenuation_color.x, 0.8)
+        && near(inf_neg_back.volume.attenuation_color.y, 0.9)
+        && near(inf_neg_back.volume.attenuation_color.z, 1.0));
+
+    Material inf_nf_back = stream.gltf.materials[m_inf_nonfinite];
+    assert(inf_nf_back.has_volume());
+    assert(near(inf_nf_back.volume.thickness_factor, 2.0));
+    assert(near(inf_nf_back.volume.attenuation_distance, 0.0));
+
+    Material emerald_back = stream.gltf.materials[m_emerald];
+    assert(emerald_back.has_volume());
+    assert(near(emerald_back.volume.thickness_factor, 0.35));
+    assert(near(emerald_back.volume.attenuation_distance, 5.0));
+    assert(near(emerald_back.volume.attenuation_color.x, 0.1)
+        && near(emerald_back.volume.attenuation_color.y, 0.85)
+        && near(emerald_back.volume.attenuation_color.z, 0.4));
+    assert(emerald_back.volume.thickness_texture.source == (int)thick_img);
+    assert(emerald_back.volume.thickness_texture.sampler == (int)thick_samp);
+    assert(near(emerald_back.volume.thickness_texture.offset.x, -0.25)
+        && near(emerald_back.volume.thickness_texture.offset.y, 0.5));
+    assert(near(emerald_back.volume.thickness_texture.scale.x, 2.0)
+        && near(emerald_back.volume.thickness_texture.rotation, 0.5));
+
+    stream.load_material_images(m_emerald)!!;
+    char[] loaded = stream.get_image_data(thick_img)!!;
+    assert(loaded.len == 3 && loaded[0] == 51 && loaded[2] == 53);
+}
+
+fn void test_write_dispersion_round_trip() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    uint m_diamond = builder.add_material("diamond");
+    builder.set_material_ior(m_diamond, 2.417);
+    builder.set_material_dispersion(m_diamond, 0.36);
+
+    uint m_int = builder.add_material("prism_int");
+    builder.set_material_dispersion(m_int, 1.0);
+
+    uint m_zero = builder.add_material("no_dispersion");
+    builder.set_material_dispersion(m_zero, 0.0);
+
+    uint m_plain = builder.add_material("plain");
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(text.contains(`"dispersion":0.36`));
+    assert(text.contains(`"dispersion":1}`));
+    assert(!text.contains(`"dispersion":0}`), "default dispersion 0.0 must omit KHR_materials_dispersion");
+    assert(count_of(text, `"KHR_materials_dispersion"`) == 3, "declared once + 2 non-zero materials");
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material diamond_back = stream.gltf.materials[m_diamond];
+    assert(diamond_back.has_dispersion && diamond_back.is_dispersive());
+    assert(near(diamond_back.dispersion, 0.36));
+
+    Material int_back = stream.gltf.materials[m_int];
+    assert(int_back.has_dispersion && int_back.is_dispersive());
+    assert(near(int_back.dispersion, 1.0));
+
+    Material zero_back = stream.gltf.materials[m_zero];
+    assert(!zero_back.has_dispersion && !zero_back.is_dispersive() && near(zero_back.dispersion, 0.0));
+
+    Material plain_back = stream.gltf.materials[m_plain];
+    assert(!plain_back.has_dispersion && !plain_back.is_dispersive() && near(plain_back.dispersion, 0.0));
+
+    // Parsing an explicit empty KHR_materials_dispersion object sets has_dispersion
+    // while keeping dispersion = 0.0 and is_dispersive() = false.
+    String raw = `{"asset":{"version":"2.0"},"materials":[{"name":"empty_disp","extensions":{"KHR_materials_dispersion":{}}}]}`;
+    file::save("test/out_empty_disp.gltf", raw)!!;
+    defer (void)file::delete("test/out_empty_disp.gltf");
+    GltfStream raw_stream = gltf::open("test/out_empty_disp.gltf")!!;
+    defer raw_stream.close();
+    Material raw_mat = raw_stream.gltf.materials[0];
+    assert(raw_mat.has_dispersion && !raw_mat.is_dispersive() && near(raw_mat.dispersion, 0.0));
+}
+
+fn void test_write_phase2_unlit_exclusivity() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[3] bytes = { 9, 10, 11 };
+    uint tex = builder.add_texture(builder.add_image("p2", bytes[..], ImageType.IMAGE_PNG));
+    WriteTextureRef transformed = gltf::texture_ref((int)tex);
+    transformed.scale = { 4, 4 };
+
+    uint mat = builder.add_material("unlit_phase2");
+    builder.set_material_anisotropy(mat, strength: 0.7, rotation: 0.5, texture: transformed);
+    builder.set_material_specular(
+        mat, factor: 0.5, texture: transformed, color_factor: { 0.8, 0.6, 0.4 }, color_texture: transformed
+    );
+    builder.set_material_transmission(mat, factor: 0.9, texture: transformed);
+    builder.set_material_volume(
+        mat, thickness_factor: 0.5, thickness_texture: transformed,
+        attenuation_distance: 1.5, attenuation_color: { 0.4, 0.8, 0.9 }
+    );
+    builder.set_material_dispersion(mat, 0.5);
+    builder.set_material_unlit(mat);
+    builder.add_root(builder.add_node("root"));
+
+    // Unlit skips all 5 Phase 2 extensions — so their transformed textures are not emitted either.
+    assert(!builder.any_texture_transform(), "skipped Phase 2 transforms must not declare KHR_texture_transform");
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(text.contains(`"KHR_materials_unlit":{}`));
+    assert(!text.contains(`"KHR_materials_anisotropy"`));
+    assert(!text.contains(`"KHR_materials_specular"`));
+    assert(!text.contains(`"KHR_materials_transmission"`));
+    assert(!text.contains(`"KHR_materials_volume"`));
+    assert(!text.contains(`"KHR_materials_dispersion"`));
+    assert(!text.contains(`"KHR_texture_transform"`));
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material back = stream.gltf.materials[mat];
+    assert(back.is_unlit());
+    assert(!back.has_anisotropy());
+    assert(!back.has_specular());
+    assert(!back.has_transmission());
+    assert(!back.has_volume());
+    assert(!back.has_dispersion && !back.is_dispersive());
+
+    // Clearing unlit re-enables all 5 Phase 2 extensions and KHR_texture_transform.
+    builder.set_material_unlit(mat, false);
+    assert(builder.any_texture_transform());
+    DString lit_json = builder.to_json(mem);
+    defer lit_json.free();
+    String lit_text = lit_json.str_view();
+    assert(!lit_text.contains(`"KHR_materials_unlit"`));
+    assert(lit_text.contains(`"KHR_materials_anisotropy"`));
+    assert(lit_text.contains(`"KHR_materials_specular"`));
+    assert(lit_text.contains(`"KHR_materials_transmission"`));
+    assert(lit_text.contains(`"KHR_materials_volume"`));
+    assert(lit_text.contains(`"KHR_materials_dispersion"`));
+    assert(lit_text.contains(`"KHR_texture_transform"`));
+}
+
+fn void test_write_combined_phase1_and_phase2_material_extensions() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[3] bytes = { 61, 62, 63 };
+    uint img = builder.add_image("shared_map", bytes[..], ImageType.IMAGE_PNG);
+    uint tex = builder.add_texture(img);
+    WriteTextureRef ref = gltf::texture_ref((int)tex);
+
+    // One material carrying every Khronos PBR extension + CUSTOM_materials_layers.
+    uint mat = builder.add_material("crystal_coat", metallic: 0.0, roughness: 0.05);
+    builder.set_material_maps(mat, emissive_factor: { 0.1, 0.2, 0.3 });
+    builder.set_material_emissive_strength(mat, 2.0);
+    builder.set_material_ior(mat, 1.52);
+    builder.set_material_sheen(mat, color_factor: { 0.3, 0.4, 0.5 }, roughness_factor: 0.4);
+    builder.set_material_clearcoat(mat, factor: 0.5, roughness_factor: 0.1);
+    builder.set_material_anisotropy(mat, strength: 0.4, rotation: 0.785, texture: ref);
+    builder.set_material_specular(mat, factor: 0.9, texture: ref, color_factor: { 0.95, 0.9, 1.0 }, color_texture: ref);
+    builder.set_material_transmission(mat, factor: 0.95, texture: ref);
+    builder.set_material_volume(
+        mat, thickness_factor: 0.15, thickness_texture: ref,
+        attenuation_distance: 0.8, attenuation_color: { 0.7, 0.95, 0.85 }
+    );
+    builder.set_material_dispersion(mat, 0.45);
+    uint stack = builder.add_material_layers(mat);
+    builder.add_layer(stack, gltf::material_layer("frost"));
+
+    builder.add_root(builder.add_node("root"));
+
+    DString json = builder.to_json(mem);
+    defer json.free();
+    String text = json.str_view();
+    assert(count_of(text, `"KHR_materials_emissive_strength"`) == 2);
+    assert(count_of(text, `"KHR_materials_ior"`) == 2);
+    assert(count_of(text, `"KHR_materials_sheen"`) == 2);
+    assert(count_of(text, `"KHR_materials_clearcoat"`) == 2);
+    assert(count_of(text, `"KHR_materials_anisotropy"`) == 2);
+    assert(count_of(text, `"KHR_materials_specular"`) == 2);
+    assert(count_of(text, `"KHR_materials_transmission"`) == 2);
+    assert(count_of(text, `"KHR_materials_volume"`) == 2);
+    assert(count_of(text, `"KHR_materials_dispersion"`) == 2);
+    assert(count_of(text, `"CUSTOM_materials_layers"`) == 2);
+    assert(!text.contains(`"extensionsRequired"`));
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+
+    Material* back = stream.gltf.materials.get_ref(mat);
+    assert(near(back.emissiveStrength, 2.0));
+    assert(back.has_ior && near(back.ior, 1.52));
+    assert(back.has_sheen() && near(back.sheen.color_factor.y, 0.4) && near(back.sheen.roughness_factor, 0.4));
+    assert(back.has_clearcoat() && near(back.clearcoat.factor, 0.5) && near(back.clearcoat.roughness_factor, 0.1));
+    assert(back.has_anisotropy() && near(back.anisotropy.strength, 0.4)
+        && near(back.anisotropy.rotation, 0.785) && back.anisotropy.texture.source == (int)img);
+    assert(back.has_specular() && near(back.specular.factor, 0.9)
+        && near(back.specular.color_factor.x, 0.95) && near(back.specular.color_factor.y, 0.9)
+        && near(back.specular.color_factor.z, 1.0)
+        && back.specular.texture.source == (int)img && back.specular.color_texture.source == (int)img);
+    assert(back.has_transmission() && near(back.transmission.factor, 0.95)
+        && back.transmission.texture.source == (int)img);
+    assert(back.has_volume() && near(back.volume.thickness_factor, 0.15)
+        && near(back.volume.attenuation_distance, 0.8)
+        && near(back.volume.attenuation_color.x, 0.7) && near(back.volume.attenuation_color.y, 0.95)
+        && near(back.volume.attenuation_color.z, 0.85)
+        && back.volume.thickness_texture.source == (int)img);
+    assert(back.has_dispersion && back.is_dispersive() && near(back.dispersion, 0.45));
+    assert(back.has_layers() && back.layers_ext.layers[0].name == "frost");
 }
 
 fn void test_normalized_accessor_round_trip() {

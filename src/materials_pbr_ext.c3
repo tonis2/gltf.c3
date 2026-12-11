@@ -2,21 +2,34 @@
  Khronos glTF 2.0 PBR material extensions: read and write support.
 
  Covers KHR_materials_emissive_strength, KHR_materials_sheen,
- KHR_materials_clearcoat, KHR_materials_ior, and KHR_materials_unlit.
+ KHR_materials_clearcoat, KHR_materials_ior, KHR_materials_unlit,
+ KHR_materials_anisotropy, KHR_materials_specular, KHR_materials_transmission,
+ KHR_materials_volume, and KHR_materials_dispersion.
 *>
 module gltf;
 
 import std::collections::object;
+import std::math;
 import std::math::vector;
 
 <* Extension name for KHR_materials_sheen. *>
-const MATERIALS_SHEEN_EXTENSION     = "KHR_materials_sheen";
+const MATERIALS_SHEEN_EXTENSION        = "KHR_materials_sheen";
 <* Extension name for KHR_materials_clearcoat. *>
-const MATERIALS_CLEARCOAT_EXTENSION = "KHR_materials_clearcoat";
+const MATERIALS_CLEARCOAT_EXTENSION    = "KHR_materials_clearcoat";
 <* Extension name for KHR_materials_ior. *>
-const MATERIALS_IOR_EXTENSION       = "KHR_materials_ior";
+const MATERIALS_IOR_EXTENSION          = "KHR_materials_ior";
 <* Extension name for KHR_materials_unlit. *>
-const MATERIALS_UNLIT_EXTENSION     = "KHR_materials_unlit";
+const MATERIALS_UNLIT_EXTENSION        = "KHR_materials_unlit";
+<* Extension name for KHR_materials_anisotropy. *>
+const MATERIALS_ANISOTROPY_EXTENSION   = "KHR_materials_anisotropy";
+<* Extension name for KHR_materials_specular. *>
+const MATERIALS_SPECULAR_EXTENSION     = "KHR_materials_specular";
+<* Extension name for KHR_materials_transmission. *>
+const MATERIALS_TRANSMISSION_EXTENSION = "KHR_materials_transmission";
+<* Extension name for KHR_materials_volume. *>
+const MATERIALS_VOLUME_EXTENSION       = "KHR_materials_volume";
+<* Extension name for KHR_materials_dispersion. *>
+const MATERIALS_DISPERSION_EXTENSION   = "KHR_materials_dispersion";
 
 // ---------------------------------------------------------------------------
 // Read structs & helpers
@@ -56,6 +69,60 @@ struct MaterialClearcoat
 	float normal_scale;
 }
 
+<* Parsed KHR_materials_anisotropy parameters for a material. *>
+struct MaterialAnisotropy
+{
+	<* True when the extension object is present on the material. *>
+	bool present;
+	<* Anisotropy strength in [0, 1], default 0.0. *>
+	float strength;
+	<* Anisotropy direction rotation in radians CCW from tangent, default 0.0. *>
+	float rotation;
+	<* Linear RG direction + B strength texture, default source = -1. *>
+	TextureInfo texture;
+}
+
+<* Parsed KHR_materials_specular parameters for a material. *>
+struct MaterialSpecular
+{
+	<* True when the extension object is present on the material. *>
+	bool present;
+	<* Linear RGB specular color factor, default { 1, 1, 1 }. *>
+	Vec3 color_factor;
+	<* sRGB RGB specular color texture, default source = -1. *>
+	TextureInfo color_texture;
+	<* Specular strength in [0, 1], default 1.0. *>
+	float factor;
+	<* Linear A specular factor texture, default source = -1. *>
+	TextureInfo texture;
+}
+
+<* Parsed KHR_materials_transmission parameters for a material. *>
+struct MaterialTransmission
+{
+	<* True when the extension object is present on the material. *>
+	bool present;
+	<* Percentage of light transmitted through the surface in [0, 1], default 0.0. *>
+	float factor;
+	<* Linear R transmission texture, default source = -1. *>
+	TextureInfo texture;
+}
+
+<* Parsed KHR_materials_volume parameters for a material. *>
+struct MaterialVolume
+{
+	<* True when the extension object is present on the material. *>
+	bool present;
+	<* Linear RGB attenuation color at attenuation_distance, default { 1, 1, 1 }. *>
+	Vec3 attenuation_color;
+	<* Linear G thickness texture, default source = -1. *>
+	TextureInfo thickness_texture;
+	<* Volume thickness beneath the surface in meters (>= 0), default 0.0. *>
+	float thickness_factor;
+	<* Attenuation distance in meters (> 0); <= 0 means +infinity (omitted). *>
+	float attenuation_distance;
+}
+
 <* Return true when KHR_materials_sheen is present on the material. *>
 fn bool Material.has_sheen(self) => self.sheen.present;
 
@@ -64,6 +131,21 @@ fn bool Material.has_clearcoat(self) => self.clearcoat.present;
 
 <* Return true when KHR_materials_unlit is present on the material. *>
 fn bool Material.is_unlit(self) => self.unlit;
+
+<* Return true when KHR_materials_anisotropy is present on the material. *>
+fn bool Material.has_anisotropy(self) => self.anisotropy.present;
+
+<* Return true when KHR_materials_specular is present on the material. *>
+fn bool Material.has_specular(self) => self.specular.present;
+
+<* Return true when KHR_materials_transmission is present on the material. *>
+fn bool Material.has_transmission(self) => self.transmission.present;
+
+<* Return true when KHR_materials_volume is present on the material. *>
+fn bool Material.has_volume(self) => self.volume.present;
+
+<* Return true when KHR_materials_dispersion is present with a positive dispersion value. *>
+fn bool Material.is_dispersive(self) => self.has_dispersion && self.dispersion > 0.0f;
 
 // ---------------------------------------------------------------------------
 // Parsing
@@ -100,6 +182,64 @@ fn MaterialClearcoat default_material_clearcoat() @private
 	};
 }
 
+fn MaterialAnisotropy default_material_anisotropy() @private
+{
+	return {
+		.present = false,
+		.strength = 0.0,
+		.rotation = 0.0,
+		.texture = default_pbr_texture(),
+	};
+}
+
+fn MaterialSpecular default_material_specular() @private
+{
+	MaterialSpecular s;
+	s.present = false;
+	// Write color_factor before color_texture to avoid 4th-lane Vec3 spill.
+	s.color_factor = { 1, 1, 1 };
+	s.color_texture = default_pbr_texture();
+	s.factor = 1.0;
+	s.texture = default_pbr_texture();
+	return s;
+}
+
+fn MaterialTransmission default_material_transmission() @private
+{
+	return {
+		.present = false,
+		.factor = 0.0,
+		.texture = default_pbr_texture(),
+	};
+}
+
+fn MaterialVolume default_material_volume() @private
+{
+	MaterialVolume v;
+	v.present = false;
+	// Write attenuation_color before thickness_texture to avoid 4th-lane Vec3 spill.
+	v.attenuation_color = { 1, 1, 1 };
+	v.thickness_texture = default_pbr_texture();
+	v.thickness_factor = 0.0;
+	v.attenuation_distance = 0.0;
+	return v;
+}
+
+fn Vec3 parse_json_vec3(Object* ext, String key, Vec3 fallback) @private
+{
+	if (try arr = ext.get(key) && arr.is_array() && arr.array.len() >= 3)
+	{
+		Object* c0 = arr.get_at(0);
+		Object* c1 = arr.get_at(1);
+		Object* c2 = arr.get_at(2);
+		if (is_json_number(c0) && is_json_number(c1) && is_json_number(c2))
+		{
+			return { (float)@num(c0), (float)@num(c1), (float)@num(c2) };
+		}
+	}
+	return fallback;
+}
+
 // Resolve a textureInfo JSON object through data.textures to image source + sampler
 // while keeping any KHR_texture_transform parsed by TextureInfo.from_json.
 fn TextureInfo resolve_pbr_texture(Object* json, Gltf* data) @private
@@ -126,34 +266,26 @@ fn void MaterialSheen.from_json(&self, Object* material_json, Gltf* data)
 	*self = default_material_sheen();
 	@when_extended(material_json, MATERIALS_SHEEN_EXTENSION ; Object* ext)
 	{
-		self.present = true;
+		if (ext.is_map())
+		{
+			self.present = true;
 
-		Vec3 color = { 0, 0, 0 };
-		if (try cf = ext.get("sheenColorFactor") && cf.is_array() && cf.array.len() >= 3)
-		{
-			Object* c0 = cf.get_at(0);
-			Object* c1 = cf.get_at(1);
-			Object* c2 = cf.get_at(2);
-			if (is_json_number(c0) && is_json_number(c1) && is_json_number(c2))
+			// Write color_factor before color_texture: Vec3 SIMD stores can touch
+			// the 4th lane, so writing color_texture afterward preserves its fields.
+			self.color_factor = parse_json_vec3(ext, "sheenColorFactor", { 0, 0, 0 });
+			self.color_texture = default_pbr_texture();
+			if (try ct = ext.get("sheenColorTexture") && ct.is_map())
 			{
-				color = { (float)@num(c0), (float)@num(c1), (float)@num(c2) };
+				self.color_texture = resolve_pbr_texture(ct, data);
 			}
-		}
-		// Write color_factor before color_texture: Vec3 SIMD stores can touch
-		// the 4th lane, so writing color_texture afterward preserves its fields.
-		self.color_factor = color;
-		self.color_texture = default_pbr_texture();
-		if (try ct = ext.get("sheenColorTexture") && ct.is_map())
-		{
-			self.color_texture = resolve_pbr_texture(ct, data);
-		}
-		if (try rf = ext.get("sheenRoughnessFactor") && is_json_number(rf))
-		{
-			self.roughness_factor = (float)@num(rf);
-		}
-		if (try rt = ext.get("sheenRoughnessTexture") && rt.is_map())
-		{
-			self.roughness_texture = resolve_pbr_texture(rt, data);
+			if (try rf = ext.get("sheenRoughnessFactor") && is_json_number(rf))
+			{
+				self.roughness_factor = (float)@num(rf);
+			}
+			if (try rt = ext.get("sheenRoughnessTexture") && rt.is_map())
+			{
+				self.roughness_texture = resolve_pbr_texture(rt, data);
+			}
 		}
 	};
 }
@@ -169,49 +301,182 @@ fn void MaterialClearcoat.from_json(&self, Object* material_json, Gltf* data)
 	*self = default_material_clearcoat();
 	@when_extended(material_json, MATERIALS_CLEARCOAT_EXTENSION ; Object* ext)
 	{
-		self.present = true;
+		if (ext.is_map())
+		{
+			self.present = true;
 
-		if (try f = ext.get("clearcoatFactor") && is_json_number(f))
-		{
-			self.factor = (float)@num(f);
-		}
-		if (try t = ext.get("clearcoatTexture") && t.is_map())
-		{
-			self.texture = resolve_pbr_texture(t, data);
-		}
-		if (try rf = ext.get("clearcoatRoughnessFactor") && is_json_number(rf))
-		{
-			self.roughness_factor = (float)@num(rf);
-		}
-		if (try rt = ext.get("clearcoatRoughnessTexture") && rt.is_map())
-		{
-			self.roughness_texture = resolve_pbr_texture(rt, data);
-		}
-		if (try nt = ext.get("clearcoatNormalTexture") && nt.is_map())
-		{
-			self.normal_texture = resolve_pbr_texture(nt, data);
-			if (try scale = nt.get("scale") && is_json_number(scale))
+			if (try f = ext.get("clearcoatFactor") && is_json_number(f))
 			{
-				self.normal_scale = (float)@num(scale);
+				self.factor = (float)@num(f);
+			}
+			if (try t = ext.get("clearcoatTexture") && t.is_map())
+			{
+				self.texture = resolve_pbr_texture(t, data);
+			}
+			if (try rf = ext.get("clearcoatRoughnessFactor") && is_json_number(rf))
+			{
+				self.roughness_factor = (float)@num(rf);
+			}
+			if (try rt = ext.get("clearcoatRoughnessTexture") && rt.is_map())
+			{
+				self.roughness_texture = resolve_pbr_texture(rt, data);
+			}
+			if (try nt = ext.get("clearcoatNormalTexture") && nt.is_map())
+			{
+				self.normal_texture = resolve_pbr_texture(nt, data);
+				if (try scale = nt.get("scale") && is_json_number(scale))
+				{
+					self.normal_scale = (float)@num(scale);
+				}
 			}
 		}
 	};
 }
 
-// Parse KHR_materials_ior, KHR_materials_unlit, KHR_materials_sheen, and
-// KHR_materials_clearcoat on a Material. Called from Material.from_json.
+<*
+ Parse KHR_materials_anisotropy from a material JSON object.
+
+ @param [&in] material_json : "Material JSON object"
+ @param [&in] data : "Partially parsed Gltf whose textures table is already populated"
+*>
+fn void MaterialAnisotropy.from_json(&self, Object* material_json, Gltf* data)
+{
+	*self = default_material_anisotropy();
+	@when_extended(material_json, MATERIALS_ANISOTROPY_EXTENSION ; Object* ext)
+	{
+		if (ext.is_map())
+		{
+			self.present = true;
+
+			if (try s = ext.get("anisotropyStrength") && is_json_number(s))
+			{
+				self.strength = (float)@num(s);
+			}
+			if (try r = ext.get("anisotropyRotation") && is_json_number(r))
+			{
+				self.rotation = (float)@num(r);
+			}
+			if (try t = ext.get("anisotropyTexture") && t.is_map())
+			{
+				self.texture = resolve_pbr_texture(t, data);
+			}
+		}
+	};
+}
+
+<*
+ Parse KHR_materials_specular from a material JSON object.
+
+ @param [&in] material_json : "Material JSON object"
+ @param [&in] data : "Partially parsed Gltf whose textures table is already populated"
+*>
+fn void MaterialSpecular.from_json(&self, Object* material_json, Gltf* data)
+{
+	*self = default_material_specular();
+	@when_extended(material_json, MATERIALS_SPECULAR_EXTENSION ; Object* ext)
+	{
+		if (ext.is_map())
+		{
+			self.present = true;
+
+			// Write color_factor before color_texture to avoid 4th-lane Vec3 spill.
+			self.color_factor = parse_json_vec3(ext, "specularColorFactor", { 1, 1, 1 });
+			self.color_texture = default_pbr_texture();
+			if (try ct = ext.get("specularColorTexture") && ct.is_map())
+			{
+				self.color_texture = resolve_pbr_texture(ct, data);
+			}
+			if (try f = ext.get("specularFactor") && is_json_number(f))
+			{
+				self.factor = (float)@num(f);
+			}
+			if (try t = ext.get("specularTexture") && t.is_map())
+			{
+				self.texture = resolve_pbr_texture(t, data);
+			}
+		}
+	};
+}
+
+<*
+ Parse KHR_materials_transmission from a material JSON object.
+
+ @param [&in] material_json : "Material JSON object"
+ @param [&in] data : "Partially parsed Gltf whose textures table is already populated"
+*>
+fn void MaterialTransmission.from_json(&self, Object* material_json, Gltf* data)
+{
+	*self = default_material_transmission();
+	@when_extended(material_json, MATERIALS_TRANSMISSION_EXTENSION ; Object* ext)
+	{
+		if (ext.is_map())
+		{
+			self.present = true;
+
+			if (try f = ext.get("transmissionFactor") && is_json_number(f))
+			{
+				self.factor = (float)@num(f);
+			}
+			if (try t = ext.get("transmissionTexture") && t.is_map())
+			{
+				self.texture = resolve_pbr_texture(t, data);
+			}
+		}
+	};
+}
+
+<*
+ Parse KHR_materials_volume from a material JSON object.
+
+ @param [&in] material_json : "Material JSON object"
+ @param [&in] data : "Partially parsed Gltf whose textures table is already populated"
+*>
+fn void MaterialVolume.from_json(&self, Object* material_json, Gltf* data)
+{
+	*self = default_material_volume();
+	@when_extended(material_json, MATERIALS_VOLUME_EXTENSION ; Object* ext)
+	{
+		if (ext.is_map())
+		{
+			self.present = true;
+
+			// Write attenuation_color before thickness_texture to avoid 4th-lane Vec3 spill.
+			self.attenuation_color = parse_json_vec3(ext, "attenuationColor", { 1, 1, 1 });
+			self.thickness_texture = default_pbr_texture();
+			if (try tt = ext.get("thicknessTexture") && tt.is_map())
+			{
+				self.thickness_texture = resolve_pbr_texture(tt, data);
+			}
+			if (try tf = ext.get("thicknessFactor") && is_json_number(tf))
+			{
+				self.thickness_factor = (float)@num(tf);
+			}
+			if (try ad = ext.get("attenuationDistance") && is_json_number(ad))
+			{
+				self.attenuation_distance = (float)@num(ad);
+			}
+		}
+	};
+}
+
+// Parse all Khronos PBR material extensions on a Material. Called from Material.from_json.
 fn void parse_material_pbr_extensions(Material* self, Object* material_json, Gltf* data) @private
 {
 	self.has_ior = false;
 	self.ior = 1.5f;
 	self.unlit = false;
+	self.has_dispersion = false;
+	self.dispersion = 0.0f;
 
 	@when_extended(material_json, MATERIALS_IOR_EXTENSION ; Object* ext)
 	{
-		self.has_ior = true;
-		if (try val = ext.get("ior") && is_json_number(val))
+		if (ext.is_map())
 		{
-			self.ior = (float)@num(val);
+			self.has_ior = true;
+			if (try val = ext.get("ior") && is_json_number(val))
+			{
+				self.ior = (float)@num(val);
+			}
 		}
 	};
 
@@ -220,8 +485,24 @@ fn void parse_material_pbr_extensions(Material* self, Object* material_json, Glt
 		self.unlit = true;
 	};
 
+	@when_extended(material_json, MATERIALS_DISPERSION_EXTENSION ; Object* ext)
+	{
+		if (ext.is_map())
+		{
+			self.has_dispersion = true;
+			if (try val = ext.get("dispersion") && is_json_number(val))
+			{
+				self.dispersion = (float)@num(val);
+			}
+		}
+	};
+
 	self.sheen.from_json(material_json, data);
 	self.clearcoat.from_json(material_json, data);
+	self.anisotropy.from_json(material_json, data);
+	self.specular.from_json(material_json, data);
+	self.transmission.from_json(material_json, data);
+	self.volume.from_json(material_json, data);
 }
 
 // ---------------------------------------------------------------------------
@@ -262,6 +543,60 @@ struct WriteMaterialClearcoat
 	float normal_scale;
 }
 
+<* Builder-side KHR_materials_anisotropy configuration for a material. *>
+struct WriteMaterialAnisotropy
+{
+	<* True when anisotropy was configured via set_material_anisotropy. *>
+	bool enabled;
+	<* Anisotropy strength in [0, 1], default 0.0. *>
+	float strength;
+	<* Anisotropy direction rotation in radians CCW from tangent, default 0.0. *>
+	float rotation;
+	<* Linear RG direction + B strength texture reference, or NO_TEXTURE_REF. *>
+	WriteTextureRef texture;
+}
+
+<* Builder-side KHR_materials_specular configuration for a material. *>
+struct WriteMaterialSpecular
+{
+	<* True when specular was configured via set_material_specular. *>
+	bool enabled;
+	<* Linear RGB specular color factor, default { 1, 1, 1 }. *>
+	Vec3 color_factor;
+	<* sRGB RGB specular color texture reference, or NO_TEXTURE_REF. *>
+	WriteTextureRef color_texture;
+	<* Specular strength in [0, 1], default 1.0. *>
+	float factor;
+	<* Linear A specular factor texture reference, or NO_TEXTURE_REF. *>
+	WriteTextureRef texture;
+}
+
+<* Builder-side KHR_materials_transmission configuration for a material. *>
+struct WriteMaterialTransmission
+{
+	<* True when transmission was configured via set_material_transmission. *>
+	bool enabled;
+	<* Percentage of light transmitted in [0, 1], default 0.0. *>
+	float factor;
+	<* Linear R transmission texture reference, or NO_TEXTURE_REF. *>
+	WriteTextureRef texture;
+}
+
+<* Builder-side KHR_materials_volume configuration for a material. *>
+struct WriteMaterialVolume
+{
+	<* True when volume was configured via set_material_volume. *>
+	bool enabled;
+	<* Linear RGB attenuation color at attenuation_distance, default { 1, 1, 1 }. *>
+	Vec3 attenuation_color;
+	<* Linear G thickness texture reference, or NO_TEXTURE_REF. *>
+	WriteTextureRef thickness_texture;
+	<* Volume thickness in meters (>= 0), default 0.0. *>
+	float thickness_factor;
+	<* Attenuation distance in meters (> 0); <= 0 means +infinity (omitted). *>
+	float attenuation_distance;
+}
+
 fn WriteMaterialSheen default_write_sheen() @private
 {
 	WriteMaterialSheen s;
@@ -284,6 +619,49 @@ fn WriteMaterialClearcoat default_write_clearcoat() @private
 		.normal_texture = NO_TEXTURE_REF,
 		.normal_scale = 1.0,
 	};
+}
+
+fn WriteMaterialAnisotropy default_write_anisotropy() @private
+{
+	return {
+		.enabled = false,
+		.strength = 0.0,
+		.rotation = 0.0,
+		.texture = NO_TEXTURE_REF,
+	};
+}
+
+fn WriteMaterialSpecular default_write_specular() @private
+{
+	WriteMaterialSpecular s;
+	s.enabled = false;
+	// Write color_factor before color_texture to avoid 4th-lane Vec3 spill.
+	s.color_factor = { 1, 1, 1 };
+	s.color_texture = NO_TEXTURE_REF;
+	s.factor = 1.0;
+	s.texture = NO_TEXTURE_REF;
+	return s;
+}
+
+fn WriteMaterialTransmission default_write_transmission() @private
+{
+	return {
+		.enabled = false,
+		.factor = 0.0,
+		.texture = NO_TEXTURE_REF,
+	};
+}
+
+fn WriteMaterialVolume default_write_volume() @private
+{
+	WriteMaterialVolume v;
+	v.enabled = false;
+	// Write attenuation_color before thickness_texture to avoid 4th-lane Vec3 spill.
+	v.attenuation_color = { 1, 1, 1 };
+	v.thickness_texture = NO_TEXTURE_REF;
+	v.thickness_factor = 0.0;
+	v.attenuation_distance = 0.0;
+	return v;
 }
 
 <*
@@ -323,7 +701,9 @@ fn void GltfBuilder.set_material_ior(&self, uint material, float ior)
  Enable or disable KHR_materials_unlit on a material.
 
  Per the Khronos specification, an unlit material skips KHR_materials_sheen,
- KHR_materials_clearcoat, and KHR_materials_ior during serialization.
+ KHR_materials_clearcoat, KHR_materials_ior, KHR_materials_anisotropy,
+ KHR_materials_specular, KHR_materials_transmission, KHR_materials_volume,
+ and KHR_materials_dispersion during serialization.
 
  @param material : "Index returned by add_material"
  @param unlit : "True to mark the material unlit, false to clear it"
@@ -404,6 +784,139 @@ fn void GltfBuilder.set_material_clearcoat(
 	};
 }
 
+<*
+ Enable KHR_materials_anisotropy on a material.
+
+ Fields left at their spec defaults are omitted from JSON. Skipped when the
+ material also has KHR_materials_unlit enabled.
+
+ @param material : "Index returned by add_material"
+ @param strength : "Anisotropy strength in [0, 1], default 0.0"
+ @param rotation : "Direction rotation in radians CCW from tangent, default 0.0"
+ @param texture : "Linear RG direction + B strength texture, or NO_TEXTURE_REF"
+ @require (sz)material < self.materials.len() : "Material index out of bounds"
+ @require strength >= 0.0f && strength <= 1.0f : "Anisotropy strength out of [0, 1]"
+*>
+fn void GltfBuilder.set_material_anisotropy(
+	&self, uint material,
+	float strength = 0.0,
+	float rotation = 0.0,
+	WriteTextureRef texture = NO_TEXTURE_REF
+)
+{
+	WriteMaterial* target = self.materials.get_ref(material);
+	target.anisotropy = {
+		.enabled = true,
+		.strength = strength,
+		.rotation = rotation,
+		.texture = texture,
+	};
+}
+
+<*
+ Enable KHR_materials_specular on a material.
+
+ Fields left at their spec defaults are omitted from JSON. Skipped when the
+ material also has KHR_materials_unlit enabled.
+
+ @param material : "Index returned by add_material"
+ @param factor : "Specular strength in [0, 1], default 1.0"
+ @param texture : "Linear A specular factor texture, or NO_TEXTURE_REF"
+ @param color_factor : "Linear RGB specular color factor, default { 1, 1, 1 }"
+ @param color_texture : "sRGB RGB specular color texture, or NO_TEXTURE_REF"
+ @require (sz)material < self.materials.len() : "Material index out of bounds"
+ @require factor >= 0.0f && factor <= 1.0f : "Specular factor out of [0, 1]"
+*>
+fn void GltfBuilder.set_material_specular(
+	&self, uint material,
+	float factor = 1.0,
+	WriteTextureRef texture = NO_TEXTURE_REF,
+	Vec3 color_factor = { 1, 1, 1 },
+	WriteTextureRef color_texture = NO_TEXTURE_REF
+)
+{
+	WriteMaterial* target = self.materials.get_ref(material);
+	target.specular.enabled = true;
+	// Write color_factor before color_texture to avoid 4th-lane Vec3 spill.
+	target.specular.color_factor = color_factor;
+	target.specular.color_texture = color_texture;
+	target.specular.factor = factor;
+	target.specular.texture = texture;
+}
+
+<*
+ Enable KHR_materials_transmission on a material.
+
+ Fields left at their spec defaults are omitted from JSON. Skipped when the
+ material also has KHR_materials_unlit enabled.
+
+ @param material : "Index returned by add_material"
+ @param factor : "Percentage of light transmitted in [0, 1], default 0.0"
+ @param texture : "Linear R transmission texture, or NO_TEXTURE_REF"
+ @require (sz)material < self.materials.len() : "Material index out of bounds"
+ @require factor >= 0.0f && factor <= 1.0f : "Transmission factor out of [0, 1]"
+*>
+fn void GltfBuilder.set_material_transmission(
+	&self, uint material,
+	float factor = 0.0,
+	WriteTextureRef texture = NO_TEXTURE_REF
+)
+{
+	WriteMaterial* target = self.materials.get_ref(material);
+	target.transmission = {
+		.enabled = true,
+		.factor = factor,
+		.texture = texture,
+	};
+}
+
+<*
+ Enable KHR_materials_volume on a material.
+
+ Fields left at their spec defaults are omitted from JSON. Skipped when the
+ material also has KHR_materials_unlit enabled.
+
+ @param material : "Index returned by add_material"
+ @param thickness_factor : "Volume thickness in meters (>= 0), default 0.0"
+ @param thickness_texture : "Linear G thickness texture, or NO_TEXTURE_REF"
+ @param attenuation_distance : "Attenuation distance in meters (> 0); <= 0 means +infinity (omitted)"
+ @param attenuation_color : "Linear RGB attenuation color, default { 1, 1, 1 }"
+ @require (sz)material < self.materials.len() : "Material index out of bounds"
+ @require thickness_factor >= 0.0f : "Volume thickness factor must be non-negative"
+*>
+fn void GltfBuilder.set_material_volume(
+	&self, uint material,
+	float thickness_factor = 0.0,
+	WriteTextureRef thickness_texture = NO_TEXTURE_REF,
+	float attenuation_distance = 0.0,
+	Vec3 attenuation_color = { 1, 1, 1 }
+)
+{
+	WriteMaterial* target = self.materials.get_ref(material);
+	target.volume.enabled = true;
+	// Write attenuation_color before thickness_texture to avoid 4th-lane Vec3 spill.
+	target.volume.attenuation_color = attenuation_color;
+	target.volume.thickness_texture = thickness_texture;
+	target.volume.thickness_factor = thickness_factor;
+	target.volume.attenuation_distance = attenuation_distance;
+}
+
+<*
+ Set KHR_materials_dispersion on a material.
+
+ Values <= 0.0 (the glTF default) omit the extension from the output. Skipped
+ when the material also has KHR_materials_unlit enabled.
+
+ @param material : "Index returned by add_material"
+ @param dispersion : "Non-negative dispersion value (20 / Abbe number; 0.0 is default)"
+ @require (sz)material < self.materials.len() : "Material index out of bounds"
+ @require dispersion >= 0.0f : "Dispersion must be non-negative"
+*>
+fn void GltfBuilder.set_material_dispersion(&self, uint material, float dispersion)
+{
+	self.materials.get_ref(material).dispersion = dispersion;
+}
+
 // ---------------------------------------------------------------------------
 // Emission predicates & JSON serialization
 // ---------------------------------------------------------------------------
@@ -413,6 +926,11 @@ fn bool material_emits_unlit(WriteMaterial* m) @private => m.unlit;
 fn bool material_emits_ior(WriteMaterial* m) @private => !m.unlit && m.has_ior && m.ior != 1.5f;
 fn bool material_emits_sheen(WriteMaterial* m) @private => !m.unlit && m.sheen.enabled;
 fn bool material_emits_clearcoat(WriteMaterial* m) @private => !m.unlit && m.clearcoat.enabled;
+fn bool material_emits_anisotropy(WriteMaterial* m) @private => !m.unlit && m.anisotropy.enabled;
+fn bool material_emits_specular(WriteMaterial* m) @private => !m.unlit && m.specular.enabled;
+fn bool material_emits_transmission(WriteMaterial* m) @private => !m.unlit && m.transmission.enabled;
+fn bool material_emits_volume(WriteMaterial* m) @private => !m.unlit && m.volume.enabled;
+fn bool material_emits_dispersion(WriteMaterial* m) @private => !m.unlit && math::is_finite(m.dispersion) && m.dispersion > 0.0f;
 
 fn bool material_has_any_extension(WriteMaterial* m) @private
 {
@@ -421,29 +939,48 @@ fn bool material_has_any_extension(WriteMaterial* m) @private
 		|| material_emits_ior(m)
 		|| material_emits_sheen(m)
 		|| material_emits_clearcoat(m)
+		|| material_emits_anisotropy(m)
+		|| material_emits_specular(m)
+		|| material_emits_transmission(m)
+		|| material_emits_volume(m)
+		|| material_emits_dispersion(m)
 		|| m.layers >= 0;
 }
 
-// Whether any emitted sheen or clearcoat texture carries a KHR_texture_transform.
+fn bool tex_ref_transformed(WriteTextureRef ref) @private => ref.texture >= 0 && ref.is_transformed();
+
+// Whether any emitted Khronos PBR extension texture carries a KHR_texture_transform.
 fn bool any_pbr_ext_texture_transform(GltfBuilder* builder) @private
 {
 	foreach (&material : builder.materials)
 	{
 		if (material_emits_sheen(material))
 		{
-			if (material.sheen.color_texture.texture >= 0
-				&& material.sheen.color_texture.is_transformed()) return true;
-			if (material.sheen.roughness_texture.texture >= 0
-				&& material.sheen.roughness_texture.is_transformed()) return true;
+			if (tex_ref_transformed(material.sheen.color_texture)) return true;
+			if (tex_ref_transformed(material.sheen.roughness_texture)) return true;
 		}
 		if (material_emits_clearcoat(material))
 		{
-			if (material.clearcoat.texture.texture >= 0
-				&& material.clearcoat.texture.is_transformed()) return true;
-			if (material.clearcoat.roughness_texture.texture >= 0
-				&& material.clearcoat.roughness_texture.is_transformed()) return true;
-			if (material.clearcoat.normal_texture.texture >= 0
-				&& material.clearcoat.normal_texture.is_transformed()) return true;
+			if (tex_ref_transformed(material.clearcoat.texture)) return true;
+			if (tex_ref_transformed(material.clearcoat.roughness_texture)) return true;
+			if (tex_ref_transformed(material.clearcoat.normal_texture)) return true;
+		}
+		if (material_emits_anisotropy(material))
+		{
+			if (tex_ref_transformed(material.anisotropy.texture)) return true;
+		}
+		if (material_emits_specular(material))
+		{
+			if (tex_ref_transformed(material.specular.color_texture)) return true;
+			if (tex_ref_transformed(material.specular.texture)) return true;
+		}
+		if (material_emits_transmission(material))
+		{
+			if (tex_ref_transformed(material.transmission.texture)) return true;
+		}
+		if (material_emits_volume(material))
+		{
+			if (tex_ref_transformed(material.volume.thickness_texture)) return true;
 		}
 	}
 	return false;
@@ -496,8 +1033,48 @@ fn bool append_material_pbr_ext_json(DString* out, WriteMaterial* material) @pri
 		wrote = true;
 	}
 
+	if (material_emits_anisotropy(material))
+	{
+		if (wrote) out.append_char(',');
+		append_material_anisotropy_json(out, &material.anisotropy);
+		wrote = true;
+	}
+
+	if (material_emits_specular(material))
+	{
+		if (wrote) out.append_char(',');
+		append_material_specular_json(out, &material.specular);
+		wrote = true;
+	}
+
+	if (material_emits_transmission(material))
+	{
+		if (wrote) out.append_char(',');
+		append_material_transmission_json(out, &material.transmission);
+		wrote = true;
+	}
+
+	if (material_emits_volume(material))
+	{
+		if (wrote) out.append_char(',');
+		append_material_volume_json(out, &material.volume);
+		wrote = true;
+	}
+
+	if (material_emits_dispersion(material))
+	{
+		if (wrote) out.append_char(',');
+		append_json_string(out, MATERIALS_DISPERSION_EXTENSION);
+		out.append_string(`:{"dispersion":`);
+		append_json_float(out, material.dispersion);
+		out.append_char('}');
+		wrote = true;
+	}
+
 	return wrote;
 }
+
+fn bool is_non_white(Vec3 value) @private => value.x != 1.0f || value.y != 1.0f || value.z != 1.0f;
 
 fn void append_material_sheen_json(DString* out, WriteMaterialSheen* sheen) @private
 {
@@ -573,6 +1150,129 @@ fn void append_material_clearcoat_json(DString* out, WriteMaterialClearcoat* cle
 		if (wrote) out.append_char(',');
 		out.append_string(`"clearcoatNormalTexture":`);
 		append_texture_ref_json(out, clearcoat.normal_texture, clearcoat.normal_scale, "scale", 1.0f);
+	}
+
+	out.append_char('}');
+}
+
+fn void append_material_anisotropy_json(DString* out, WriteMaterialAnisotropy* anisotropy) @private
+{
+	append_json_string(out, MATERIALS_ANISOTROPY_EXTENSION);
+	out.append_string(`:{`);
+	bool wrote = false;
+
+	if (anisotropy.strength != 0.0f)
+	{
+		out.append_string(`"anisotropyStrength":`);
+		append_json_float(out, anisotropy.strength);
+		wrote = true;
+	}
+	if (anisotropy.rotation != 0.0f)
+	{
+		if (wrote) out.append_char(',');
+		out.append_string(`"anisotropyRotation":`);
+		append_json_float(out, anisotropy.rotation);
+		wrote = true;
+	}
+	if (anisotropy.texture.texture >= 0)
+	{
+		if (wrote) out.append_char(',');
+		out.append_string(`"anisotropyTexture":`);
+		append_texture_ref_json(out, anisotropy.texture);
+	}
+
+	out.append_char('}');
+}
+
+fn void append_material_specular_json(DString* out, WriteMaterialSpecular* specular) @private
+{
+	append_json_string(out, MATERIALS_SPECULAR_EXTENSION);
+	out.append_string(`:{`);
+	bool wrote = false;
+
+	if (specular.factor != 1.0f)
+	{
+		out.append_string(`"specularFactor":`);
+		append_json_float(out, specular.factor);
+		wrote = true;
+	}
+	if (specular.texture.texture >= 0)
+	{
+		if (wrote) out.append_char(',');
+		out.append_string(`"specularTexture":`);
+		append_texture_ref_json(out, specular.texture);
+		wrote = true;
+	}
+	if (is_non_white(specular.color_factor))
+	{
+		if (wrote) out.append_char(',');
+		out.append_string(`"specularColorFactor":`);
+		append_json_vec3(out, specular.color_factor);
+		wrote = true;
+	}
+	if (specular.color_texture.texture >= 0)
+	{
+		if (wrote) out.append_char(',');
+		out.append_string(`"specularColorTexture":`);
+		append_texture_ref_json(out, specular.color_texture);
+	}
+
+	out.append_char('}');
+}
+
+fn void append_material_transmission_json(DString* out, WriteMaterialTransmission* transmission) @private
+{
+	append_json_string(out, MATERIALS_TRANSMISSION_EXTENSION);
+	out.append_string(`:{`);
+	bool wrote = false;
+
+	if (transmission.factor != 0.0f)
+	{
+		out.append_string(`"transmissionFactor":`);
+		append_json_float(out, transmission.factor);
+		wrote = true;
+	}
+	if (transmission.texture.texture >= 0)
+	{
+		if (wrote) out.append_char(',');
+		out.append_string(`"transmissionTexture":`);
+		append_texture_ref_json(out, transmission.texture);
+	}
+
+	out.append_char('}');
+}
+
+fn void append_material_volume_json(DString* out, WriteMaterialVolume* volume) @private
+{
+	append_json_string(out, MATERIALS_VOLUME_EXTENSION);
+	out.append_string(`:{`);
+	bool wrote = false;
+
+	if (volume.thickness_factor != 0.0f)
+	{
+		out.append_string(`"thicknessFactor":`);
+		append_json_float(out, volume.thickness_factor);
+		wrote = true;
+	}
+	if (volume.thickness_texture.texture >= 0)
+	{
+		if (wrote) out.append_char(',');
+		out.append_string(`"thicknessTexture":`);
+		append_texture_ref_json(out, volume.thickness_texture);
+		wrote = true;
+	}
+	if (math::is_finite(volume.attenuation_distance) && volume.attenuation_distance > 0.0f)
+	{
+		if (wrote) out.append_char(',');
+		out.append_string(`"attenuationDistance":`);
+		append_json_float(out, volume.attenuation_distance);
+		wrote = true;
+	}
+	if (is_non_white(volume.attenuation_color))
+	{
+		if (wrote) out.append_char(',');
+		out.append_string(`"attenuationColor":`);
+		append_json_vec3(out, volume.attenuation_color);
 	}
 
 	out.append_char('}');

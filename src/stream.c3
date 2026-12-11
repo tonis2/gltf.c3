@@ -494,6 +494,38 @@ fn void? GltfStream.load_material_images(&self, uint mat_index)
 			self.load_image((uint)mat.clearcoat.normal_texture.source)!;
 		}
 	}
+	if (mat.anisotropy.present)
+	{
+		if (mat.anisotropy.texture.source >= 0)
+		{
+			self.load_image((uint)mat.anisotropy.texture.source)!;
+		}
+	}
+	if (mat.specular.present)
+	{
+		if (mat.specular.color_texture.source >= 0)
+		{
+			self.load_image((uint)mat.specular.color_texture.source)!;
+		}
+		if (mat.specular.texture.source >= 0)
+		{
+			self.load_image((uint)mat.specular.texture.source)!;
+		}
+	}
+	if (mat.transmission.present)
+	{
+		if (mat.transmission.texture.source >= 0)
+		{
+			self.load_image((uint)mat.transmission.texture.source)!;
+		}
+	}
+	if (mat.volume.present)
+	{
+		if (mat.volume.thickness_texture.source >= 0)
+		{
+			self.load_image((uint)mat.volume.thickness_texture.source)!;
+		}
+	}
 }
 
 // --- Scene-level loading ---

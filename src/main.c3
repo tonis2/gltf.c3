@@ -362,6 +362,12 @@ struct Material
 	bool unlit;
 	MaterialSheen sheen;
 	MaterialClearcoat clearcoat;
+	MaterialAnisotropy anisotropy;
+	MaterialSpecular specular;
+	MaterialTransmission transmission;
+	MaterialVolume volume;
+	bool has_dispersion;
+	float dispersion;
 
 	// CUSTOM_materials_layers extension — see materials_layers.c3.
 	MaterialLayers layers_ext;
@@ -1118,6 +1124,8 @@ fn void? Material.from_json(&self, Object* json, Gltf data)
 	self.occlusionTexture = self.occlusionTexture.from_json(occlusionTexture) ?? default_texture;
 	self.normalTexture = self.normalTexture.from_json(normalTexture) ?? default_texture;
 	self.emissiveTexture = self.emissiveTexture.from_json(emissiveTexture) ?? default_texture;
+	self.baseColorTexture = default_texture;
+	self.metallicRoughnessTexture = default_texture;
 
 	self.alphaCutOff = (float)json.get_float("alphaCutoff") ?? 0.5;
 	self.alphaMode = OPAQUE;
@@ -1142,7 +1150,7 @@ fn void? Material.from_json(&self, Object* json, Gltf data)
 		}
 	};
 
-	// Khronos PBR material extensions (sheen, clearcoat, ior, unlit) — see materials_pbr_ext.c3.
+	// Khronos PBR material extensions — see materials_pbr_ext.c3.
 	parse_material_pbr_extensions(self, json, &data);
 
 	if (try alphaMode)

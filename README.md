@@ -22,6 +22,11 @@ A glTF 2.0 parser and writer for C3 with support for both `.gltf` and `.glb` fil
 * KHR_materials_clearcoat (read and write)
 * KHR_materials_ior (read and write)
 * KHR_materials_unlit (read and write)
+* KHR_materials_anisotropy (read and write)
+* KHR_materials_specular (read and write)
+* KHR_materials_transmission (read and write)
+* KHR_materials_volume (read and write)
+* KHR_materials_dispersion (read and write)
 * EXT_mesh_gpu_instancing
 * KHR_implicit_shapes (read and write)
 * KHR_physics_rigid_bodies (read and write)
