@@ -7,6 +7,9 @@ import std::math;
 import std::math::matrix;
 import std::math::vector;
 import std::collections::list;
+import std::collections::object;
+import std::core::mem;
+import std::encoding::json;
 import gltf;
 
 // Every test writes a file and reads it back with this library's own parser:
@@ -2564,4 +2567,327 @@ fn void test_normalized_accessor_round_trip() {
         }
     }
     assert(saw_norm && saw_raw);
+}
+
+macro bool json_array_contains(Object* arr, String needle) {
+    if (!arr.is_array()) return false;
+    foreach (item : arr.array) {
+        if (item.is_string() && item.s == needle) return true;
+    }
+    return false;
+}
+
+macro usz json_array_count(Object* arr, String needle) {
+    if (!arr.is_array()) return 0;
+    usz count = 0;
+    foreach (item : arr.array) {
+        if (item.is_string() && item.s == needle) count++;
+    }
+    return count;
+}
+
+// KHR_animation_pointer round-trip: pointer channels, new key accessors
+// (add_scalars / add_vec2_keys / add_vec4_keys), and forced emission of
+// identity KHR_texture_transform and default KHR_materials_emissive_strength.
+fn void test_animation_pointer_round_trip() {
+    GltfBuilder builder = gltf::builder();
+    defer builder.free();
+
+    char[3] tex_bytes = { 1, 2, 3 };
+    uint img = builder.add_image("vfx_map", tex_bytes[..], ImageType.IMAGE_PNG);
+    uint base_tex = builder.add_texture(img);
+    uint emissive_tex = builder.add_texture(img);
+
+    // Identity texture transforms with emit_transform = true must force-emit
+    // offset, scale, and rotation (even when rotation == 0) so animation pointers resolve.
+    WriteTextureRef base_ref = gltf::texture_ref((int)base_tex);
+    base_ref.emit_transform = true;
+    WriteTextureRef emissive_ref = gltf::texture_ref((int)emissive_tex);
+    emissive_ref.emit_transform = true;
+
+    uint mat = builder.add_material("vfx_mat", base_color_texture: base_ref);
+    builder.set_material_maps(mat, emissive: emissive_ref, emissive_factor: { 1.0, 0.5, 0.25 });
+    builder.set_material_emissive_strength(mat, 1.0f, force_emit: true);
+
+    Vec3[3] positions = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+    uint[3] indices = { 0, 1, 2 };
+    WriteAttribute[1] attrs = { { .name = "POSITION", .accessor = builder.add_positions(positions[..]) } };
+    uint mesh = builder.add_mesh("Quad");
+    builder.add_primitive(mesh, attrs[..], indices: (int)builder.add_indices(indices[..]), material: (int)mat);
+    uint root = builder.add_node("VfxNode", mesh: (int)mesh);
+    builder.add_root(root);
+
+    float[3] times = { 0.0f, 0.5f, 1.5f };
+    Vec2[3] offset_lin_keys = { { 0.0f, 0.0f }, { 0.5f, -0.25f }, { 1.0f, 0.5f } };
+    Vec2[3] offset_step_keys = { { 0.0f, 0.0f }, { 0.25f, 0.25f }, { 0.5f, 0.75f } };
+    float[3] rot_keys = { 0.0f, 1.5707964f, 3.1415927f };
+    Vec2[3] scale_keys = { { 1.0f, 1.0f }, { 2.0f, 0.5f }, { 1.0f, 1.0f } };
+    Vec4[3] color_keys = {
+        { 1.0f, 1.0f, 1.0f, 1.0f },
+        { 1.0f, 0.25f, 0.0f, 0.5f },
+        { 0.0f, 0.0f, 0.0f, 0.0f },
+    };
+    float[3] emissive_keys = { 1.0f, 8.0f, 0.0f };
+    Vec3[3] node_slides = { { 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
+
+    uint t_acc = builder.add_times(times[..]);
+    uint offset_lin_acc = builder.add_vec2_keys(offset_lin_keys[..]);
+    uint offset_step_acc = builder.add_vec2_keys(offset_step_keys[..]);
+    uint rot_acc = builder.add_scalars(rot_keys[..]);
+    uint scale_acc = builder.add_vec2_keys(scale_keys[..]);
+    uint color_acc = builder.add_vec4_keys(color_keys[..]);
+    uint emissive_acc = builder.add_scalars(emissive_keys[..]);
+    uint slide_acc = builder.add_vectors(node_slides[..]);
+
+    uint clip = builder.add_animation("VfxPointerClip");
+    uint s_offset_lin = builder.add_sampler(clip, t_acc, offset_lin_acc, LINEAR);
+    uint s_offset_step = builder.add_sampler(clip, t_acc, offset_step_acc, STEP);
+    uint s_rot = builder.add_sampler(clip, t_acc, rot_acc, LINEAR);
+    uint s_scale = builder.add_sampler(clip, t_acc, scale_acc, LINEAR);
+    uint s_color = builder.add_sampler(clip, t_acc, color_acc, LINEAR);
+    uint s_emissive = builder.add_sampler(clip, t_acc, emissive_acc, LINEAR);
+    uint s_slide = builder.add_sampler(clip, t_acc, slide_acc, LINEAR);
+
+    String[6] expected_pointers = {
+        "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
+        "/materials/0/emissiveTexture/extensions/KHR_texture_transform/offset",
+        "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/rotation",
+        "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/scale",
+        "/materials/0/pbrMetallicRoughness/baseColorFactor",
+        "/materials/0/extensions/KHR_materials_emissive_strength/emissiveStrength",
+    };
+
+    builder.add_pointer_channel(clip, s_offset_lin, expected_pointers[0]);
+    builder.add_pointer_channel(clip, s_offset_step, expected_pointers[1]);
+    builder.add_pointer_channel(clip, s_rot, expected_pointers[2]);
+    builder.add_pointer_channel(clip, s_scale, expected_pointers[3]);
+    builder.add_pointer_channel(clip, s_color, expected_pointers[4]);
+    builder.add_pointer_channel(clip, s_emissive, expected_pointers[5]);
+    builder.add_channel(clip, s_slide, root, AnimationProperty.TRANSLATION);
+
+    char[] glb = builder.to_glb(mem)!!;
+    defer free(glb);
+
+    // Inspect the actual GLB JSON chunk for extensionsUsed, pointer target layout,
+    // forced material extensions, and absence of bufferView.target on animation data.
+    @pool() {
+        uint json_len = (uint)glb[12] | ((uint)glb[13] << 8) | ((uint)glb[14] << 16) | ((uint)glb[15] << 24);
+        String glb_json = (String)glb[20 : json_len];
+        Object* root_json = json::parse(tmem, glb_json)!!;
+        defer root_json.free();
+
+        Object* ext_used = root_json.get("extensionsUsed")!!;
+        assert(json_array_count(ext_used, gltf::TEXTURE_TRANSFORM_EXTENSION) == 1);
+        assert(json_array_count(ext_used, gltf::EMISSIVE_STRENGTH_EXTENSION) == 1);
+        assert(json_array_count(ext_used, gltf::ANIMATION_POINTER_EXTENSION) == 1);
+
+        Object* mat0 = root_json.get("materials")!!.get_at(0);
+        Object* base_tt = mat0.get("pbrMetallicRoughness")!!.get("baseColorTexture")!!
+            .get("extensions")!!.get(gltf::TEXTURE_TRANSFORM_EXTENSION)!!;
+        assert(base_tt.get("offset")!!.len() == 2);
+        assert(base_tt.get("scale")!!.len() == 2);
+        assert(@ok(base_tt.get("rotation")), "emit_transform=true must emit rotation even when 0.0");
+        assert(near((float)base_tt.get_float("rotation")!!, 0.0f));
+
+        Object* em_tt = mat0.get("emissiveTexture")!!
+            .get("extensions")!!.get(gltf::TEXTURE_TRANSFORM_EXTENSION)!!;
+        assert(em_tt.get("offset")!!.len() == 2 && em_tt.get("scale")!!.len() == 2);
+        assert(@ok(em_tt.get("rotation")));
+
+        Object* em_str = mat0.get("extensions")!!.get(gltf::EMISSIVE_STRENGTH_EXTENSION)!!;
+        assert(near((float)em_str.get_float("emissiveStrength")!!, 1.0f));
+
+        Object* anim0_json = root_json.get("animations")!!.get_at(0);
+        Object* ch_arr = anim0_json.get("channels")!!;
+        assert(ch_arr.len() == 7);
+        for (sz i = 0; i < 6; i++) {
+            Object* ch = ch_arr.get_at(i);
+            Object* tgt = ch.get("target")!!;
+            assert(!@ok(tgt.get("node")), "KHR_animation_pointer target must NOT contain node");
+            assert(tgt.get_string("path")!! == "pointer");
+            String ptr = tgt.get("extensions")!!.get(gltf::ANIMATION_POINTER_EXTENSION)!!.get_string("pointer")!!;
+            assert(ptr == expected_pointers[i]);
+        }
+        Object* node_tgt = ch_arr.get_at(6).get("target")!!;
+        assert(node_tgt.get_int("node")!! == (int)root);
+        assert(node_tgt.get_string("path")!! == "translation");
+
+        Object* views_json = root_json.get("bufferViews")!!;
+        Object* accessors_json = root_json.get("accessors")!!;
+        uint[8] anim_accessors = {
+            t_acc, offset_lin_acc, offset_step_acc, rot_acc, scale_acc, color_acc, emissive_acc, slide_acc
+        };
+        foreach (acc_idx : anim_accessors) {
+            int bv_idx = accessors_json.get_at(acc_idx).get_int("bufferView")!!;
+            assert(!@ok(views_json.get_at(bv_idx).get("target")),
+                "animation key bufferView must not set target");
+        }
+    };
+
+    // Reload the .glb from memory and verify parsed animation channels, pointers,
+    // sampler metadata, bounds, and decoded binary key values.
+    GltfStream stream = gltf::open_bytes(glb)!!;
+    defer stream.close();
+    stream.load_all_buffers()!!;
+
+    assert(stream.gltf.animations.len() == 1);
+    Animation clip_back = stream.gltf.animations[0];
+    assert(clip_back.name == "VfxPointerClip");
+    assert(near(clip_back.min_time, 0.0f) && near(clip_back.max_time, 1.5f));
+    assert(clip_back.samplers.len() == 7);
+    assert(clip_back.channels.len() == 7);
+
+    for (sz i = 0; i < 6; i++) {
+        assert(clip_back.channels[i].target.path == AnimationProperty.POINTER);
+        assert(clip_back.channels[i].target.pointer == expected_pointers[i]);
+    }
+    assert(clip_back.channels[6].target.path == AnimationProperty.TRANSLATION);
+    assert(clip_back.channels[6].target.node == root);
+
+    assert(clip_back.samplers[0].interpolation == Interpolation.LINEAR);
+    assert(clip_back.samplers[1].interpolation == Interpolation.STEP);
+    assert(clip_back.samplers[2].interpolation == Interpolation.LINEAR);
+    assert(clip_back.samplers[3].interpolation == Interpolation.LINEAR);
+    assert(clip_back.samplers[4].interpolation == Interpolation.LINEAR);
+    assert(clip_back.samplers[5].interpolation == Interpolation.LINEAR);
+
+    // Check decoded VEC2 offset (LINEAR) keys & bounds.
+    Accessor acc_off_lin = stream.gltf.accessors[clip_back.samplers[0].output];
+    assert(acc_off_lin.type == AccessorType.VEC2 && acc_off_lin.data_type == DataType.FLOAT && acc_off_lin.count == 3);
+    assert(near(acc_off_lin.min[0], 0.0f) && near(acc_off_lin.min[1], -0.25f));
+    assert(near(acc_off_lin.max[0], 1.0f) && near(acc_off_lin.max[1], 0.5f));
+    for (uint i = 0; i < 3; i++) {
+        Vec2 v = stream.@cast_buffer(acc_off_lin, i, Vec2);
+        assert(near(v.x, offset_lin_keys[i].x) && near(v.y, offset_lin_keys[i].y));
+    }
+
+    // Check decoded VEC2 offset (STEP) keys & bounds.
+    Accessor acc_off_step = stream.gltf.accessors[clip_back.samplers[1].output];
+    assert(acc_off_step.type == AccessorType.VEC2 && acc_off_step.count == 3);
+    assert(near(acc_off_step.min[0], 0.0f) && near(acc_off_step.min[1], 0.0f));
+    assert(near(acc_off_step.max[0], 0.5f) && near(acc_off_step.max[1], 0.75f));
+    for (uint i = 0; i < 3; i++) {
+        Vec2 v = stream.@cast_buffer(acc_off_step, i, Vec2);
+        assert(near(v.x, offset_step_keys[i].x) && near(v.y, offset_step_keys[i].y));
+    }
+
+    // Check decoded SCALAR rotation keys & bounds.
+    Accessor acc_rot = stream.gltf.accessors[clip_back.samplers[2].output];
+    assert(acc_rot.type == AccessorType.SCALAR && acc_rot.data_type == DataType.FLOAT && acc_rot.count == 3);
+    assert(near(acc_rot.min[0], 0.0f) && near(acc_rot.max[0], 3.1415927f));
+    for (uint i = 0; i < 3; i++) {
+        assert(near(stream.@cast_buffer(acc_rot, i, float), rot_keys[i]));
+    }
+
+    // Check decoded VEC2 scale keys & bounds.
+    Accessor acc_scale = stream.gltf.accessors[clip_back.samplers[3].output];
+    assert(acc_scale.type == AccessorType.VEC2 && acc_scale.count == 3);
+    assert(near(acc_scale.min[0], 1.0f) && near(acc_scale.min[1], 0.5f));
+    assert(near(acc_scale.max[0], 2.0f) && near(acc_scale.max[1], 1.0f));
+    for (uint i = 0; i < 3; i++) {
+        Vec2 v = stream.@cast_buffer(acc_scale, i, Vec2);
+        assert(near(v.x, scale_keys[i].x) && near(v.y, scale_keys[i].y));
+    }
+
+    // Check decoded VEC4 baseColorFactor keys & bounds.
+    Accessor acc_color = stream.gltf.accessors[clip_back.samplers[4].output];
+    assert(acc_color.type == AccessorType.VEC4 && acc_color.data_type == DataType.FLOAT && acc_color.count == 3);
+    assert(near(acc_color.min[0], 0.0f) && near(acc_color.min[1], 0.0f)
+        && near(acc_color.min[2], 0.0f) && near(acc_color.min[3], 0.0f));
+    assert(near(acc_color.max[0], 1.0f) && near(acc_color.max[1], 1.0f)
+        && near(acc_color.max[2], 1.0f) && near(acc_color.max[3], 1.0f));
+    for (uint i = 0; i < 3; i++) {
+        Vec4 v = stream.@cast_buffer(acc_color, i, Vec4);
+        assert(near(v.x, color_keys[i].x) && near(v.y, color_keys[i].y)
+            && near(v.z, color_keys[i].z) && near(v.w, color_keys[i].w));
+    }
+
+    // Check decoded SCALAR emissiveStrength keys & bounds.
+    Accessor acc_em = stream.gltf.accessors[clip_back.samplers[5].output];
+    assert(acc_em.type == AccessorType.SCALAR && acc_em.data_type == DataType.FLOAT && acc_em.count == 3);
+    assert(near(acc_em.min[0], 0.0f) && near(acc_em.max[0], 8.0f));
+    for (uint i = 0; i < 3; i++) {
+        assert(near(stream.@cast_buffer(acc_em, i, float), emissive_keys[i]));
+    }
+
+    // Verify forced material defaults round-trip cleanly.
+    Material mat_back = stream.gltf.materials[0];
+    assert(near(mat_back.emissiveStrength, 1.0f));
+    assert(near(mat_back.baseColorTexture.offset.x, 0.0f) && near(mat_back.baseColorTexture.offset.y, 0.0f));
+    assert(near(mat_back.baseColorTexture.scale.x, 1.0f) && near(mat_back.baseColorTexture.scale.y, 1.0f));
+    assert(near(mat_back.baseColorTexture.rotation, 0.0f));
+}
+
+fn void test_animation_pointer_and_force_emit_edge_cases() {
+    // WriteTextureRef defaults, is_transformed(), and same_as().
+    WriteTextureRef plain = gltf::texture_ref(0);
+    assert(!plain.emit_transform);
+    assert(!plain.is_transformed());
+    WriteTextureRef forced = gltf::texture_ref(0);
+    forced.emit_transform = true;
+    assert(forced.is_transformed());
+    assert(!plain.same_as(forced));
+
+    // A texture ref with texture == -1 and emit_transform = true must NOT declare KHR_texture_transform.
+    {
+        GltfBuilder b = gltf::builder();
+        defer b.free();
+        WriteTextureRef empty_ref = gltf::texture_ref(-1);
+        empty_ref.emit_transform = true;
+        b.add_material("empty_tex", base_color_texture: empty_ref);
+        b.add_root(b.add_node("root"));
+        assert(!b.any_texture_transform());
+        DString json = b.to_json(mem);
+        defer json.free();
+        assert(!json.str_view().contains("KHR_texture_transform"));
+        assert(!json.str_view().contains("KHR_animation_pointer"));
+        assert(!json.str_view().contains("KHR_materials_emissive_strength"));
+    }
+
+    // Standard node animation without pointer channels must NOT declare KHR_animation_pointer.
+    {
+        GltfBuilder b = gltf::builder();
+        defer b.free();
+        uint node = b.add_node("mover");
+        b.add_root(node);
+        float[2] times = { 0.0f, 1.0f };
+        Vec3[2] pos = { { 0, 0, 0 }, { 1, 0, 0 } };
+        uint clip = b.add_animation("MoveOnly");
+        uint samp = b.add_sampler(clip, b.add_times(times[..]), b.add_vectors(pos[..]));
+        b.add_channel(clip, samp, node, AnimationProperty.TRANSLATION);
+        assert(!b.any_animation_pointer());
+        DString json = b.to_json(mem);
+        defer json.free();
+        assert(!json.str_view().contains("KHR_animation_pointer"));
+    }
+
+    // Empty slices for add_scalars / add_vec2_keys / add_vec4_keys and TrackingAllocator zero-leak check.
+    TrackingAllocator tracker;
+    tracker.init(mem);
+    defer tracker.free();
+    {
+        GltfBuilder b = gltf::builder(&tracker);
+        defer b.free();
+
+        float[] empty_f = {};
+        Vec2[] empty_v2 = {};
+        Vec4[] empty_v4 = {};
+        uint s0 = b.add_scalars(empty_f);
+        uint s2 = b.add_vec2_keys(empty_v2);
+        uint s4 = b.add_vec4_keys(empty_v4);
+        assert(b.accessors[s0].count == 0 && b.accessors[s2].count == 0 && b.accessors[s4].count == 0);
+
+        float[2] times = { 0.0f, 1.0f };
+        float[2] vals = { -2.5f, 3.5f };
+        uint clip = b.add_animation("LeakCheck");
+        uint samp = b.add_sampler(clip, b.add_times(times[..]), b.add_scalars(vals[..]));
+        b.add_pointer_channel(clip, samp, "/materials/0/extensions/KHR_materials_emissive_strength/emissiveStrength");
+        b.add_material("m");
+        b.add_root(b.add_node("root"));
+
+        char[] glb = b.to_glb(&tracker)!!;
+        defer alloc::free(&tracker, glb);
+        assert(glb.len > 0);
+    }
+    assert(tracker.allocated() == 0, "GltfBuilder with pointer channels leaked %d bytes", tracker.allocated());
 }

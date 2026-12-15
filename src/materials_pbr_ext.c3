@@ -667,16 +667,20 @@ fn WriteMaterialVolume default_write_volume() @private
 <*
  Set KHR_materials_emissive_strength on a material.
 
- Values equal to 1.0 (the glTF default) omit the extension from the output.
+ Values equal to 1.0 (the glTF default) omit the extension from the output
+ unless force_emit is true (e.g. when animated via KHR_animation_pointer).
 
  @param material : "Index returned by add_material"
  @param strength : "Non-negative multiplier for emissiveFactor (1.0 is default)"
+ @param force_emit : "Emit KHR_materials_emissive_strength even when strength == 1.0"
  @require (sz)material < self.materials.len() : "Material index out of bounds"
  @require strength >= 0.0f : "Emissive strength must be non-negative"
 *>
-fn void GltfBuilder.set_material_emissive_strength(&self, uint material, float strength)
+fn void GltfBuilder.set_material_emissive_strength(&self, uint material, float strength, bool force_emit = false)
 {
-	self.materials.get_ref(material).emissive_strength = strength;
+	WriteMaterial* target = self.materials.get_ref(material);
+	target.emissive_strength = strength;
+	target.force_emit_emissive_strength = force_emit;
 }
 
 <*
@@ -921,7 +925,7 @@ fn void GltfBuilder.set_material_dispersion(&self, uint material, float dispersi
 // Emission predicates & JSON serialization
 // ---------------------------------------------------------------------------
 
-fn bool material_emits_emissive_strength(WriteMaterial* m) @private => m.emissive_strength != 1.0f;
+fn bool material_emits_emissive_strength(WriteMaterial* m) @private => m.force_emit_emissive_strength || m.emissive_strength != 1.0f;
 fn bool material_emits_unlit(WriteMaterial* m) @private => m.unlit;
 fn bool material_emits_ior(WriteMaterial* m) @private => !m.unlit && m.has_ior && m.ior != 1.5f;
 fn bool material_emits_sheen(WriteMaterial* m) @private => !m.unlit && m.sheen.enabled;

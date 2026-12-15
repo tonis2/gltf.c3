@@ -129,10 +129,8 @@ fn String Interpolation.gltf_name(self)
 <*
  The spellings Animation.from_json decodes for a channel target.
 
- POINTER is spelled but not writable: the path alone is meaningless without the
- KHR_animation_pointer object naming what it points at, which this writer does
- not emit, so add_channel rejects it rather than producing a file whose target
- resolves to nothing.
+ POINTER names a KHR_animation_pointer channel, which targets a JSON Pointer
+ through `add_pointer_channel` instead of a node index through `add_channel`.
 *>
 fn String AnimationProperty.gltf_name(self)
 {
@@ -383,6 +381,8 @@ struct WriteChannel
 	uint sampler;
 	uint node;
 	AnimationProperty path;
+	// JSON Pointer for KHR_animation_pointer channels; owned by self.allocator.
+	String pointer;
 }
 
 struct WriteAnimation
@@ -455,12 +455,14 @@ struct WriteTextureRef
 	float rotation;
 	Vec2 offset;
 	Vec2 scale;
+	<* Emit KHR_texture_transform (offset, scale, rotation) even for identity. *>
+	bool emit_transform;
 }
 
 // No texture, and the identity transform the parser reads back for an absent
 // one. The default for every textureInfo slot the writer has.
 const WriteTextureRef NO_TEXTURE_REF = {
-	.texture = -1, .rotation = 0, .offset = { 0, 0 }, .scale = { 1.0, 1.0 }
+	.texture = -1, .rotation = 0, .offset = { 0, 0 }, .scale = { 1.0, 1.0 }, .emit_transform = false
 };
 
 <*
@@ -482,7 +484,7 @@ fn WriteTextureRef texture_ref(int texture)
 
 fn bool WriteTextureRef.is_transformed(self)
 {
-	return self.rotation != 0 || self.offset.x != 0 || self.offset.y != 0
+	return self.emit_transform || self.rotation != 0 || self.offset.x != 0 || self.offset.y != 0
 		|| self.scale.x != 1.0 || self.scale.y != 1.0;
 }
 
@@ -492,7 +494,8 @@ fn bool WriteTextureRef.same_as(self, WriteTextureRef other)
 {
 	return self.texture == other.texture && self.rotation == other.rotation
 		&& self.offset.x == other.offset.x && self.offset.y == other.offset.y
-		&& self.scale.x == other.scale.x && self.scale.y == other.scale.y;
+		&& self.scale.x == other.scale.x && self.scale.y == other.scale.y
+		&& self.emit_transform == other.emit_transform;
 }
 
 <*
@@ -529,6 +532,7 @@ struct WriteMaterial
 	float alpha_cutoff;
 	// Khronos PBR material extensions — see materials_pbr_ext.c3.
 	float emissive_strength;
+	bool force_emit_emissive_strength;
 	bool has_ior;
 	float ior;
 	bool unlit;
@@ -700,6 +704,10 @@ fn void GltfBuilder.free(&self)
 
 	foreach (animation : self.animations)
 	{
+		foreach (channel : animation.channels)
+		{
+			if (channel.pointer.len > 0) channel.pointer.free(self.allocator);
+		}
 		animation.samplers.free();
 		animation.channels.free();
 		animation.name.free(self.allocator);
@@ -994,16 +1002,57 @@ fn uint GltfBuilder.add_weights(&self, float[] data)
 // data — so borrowing add_vec3 for a translation track would write a file every
 // validator complains about.
 
+fn uint add_bounded_vec_keys(GltfBuilder* builder, VecType[] data, AccessorType acc_type) <VecType> @private
+{
+	uint comps = acc_type.component_count();
+	sz offset = builder.begin_view();
+	foreach (value : data)
+	{
+		for (uint c = 0; c < comps; c++) builder.append_f32(value[c]);
+	}
+	uint index = builder.add_accessor(builder.end_view(offset), FLOAT, acc_type, (uint)data.len);
+
+	WriteAccessor* accessor = builder.accessors.get_ref(index);
+	accessor.has_bounds = true;
+	if (data.len == 0) return index;
+
+	VecType low = data[0];
+	VecType high = data[0];
+	foreach (value : data)
+	{
+		for (uint c = 0; c < comps; c++)
+		{
+			low[c] = math::min(low[c], value[c]);
+			high[c] = math::max(high[c], value[c]);
+		}
+	}
+	for (uint c = 0; c < comps; c++)
+	{
+		accessor.min[c] = low[c];
+		accessor.max[c] = high[c];
+	}
+	return index;
+}
+
 <*
  Key times for an animation sampler, in seconds.
 
  Carries min and max, which glTF requires of a sampler input and which is how a
- reader knows a clip's duration without walking the buffer.
+ reader knows a clip duration without walking the buffer.
 
  @param data : `Ascending times; a sampler pairs these with one value each.`
  @return `The accessor index to pass to add_sampler as its input.`
 *>
-fn uint GltfBuilder.add_times(&self, float[] data)
+fn uint GltfBuilder.add_times(&self, float[] data) => self.add_scalars(data);
+
+<*
+ Scalar float keys for an animation sampler, with min and max bounds and no
+ bufferView.target.
+
+ @param data : `One scalar float per key time.`
+ @return `The accessor index to pass to add_sampler as its output.`
+*>
+fn uint GltfBuilder.add_scalars(&self, float[] data)
 {
 	sz offset = self.begin_view();
 	foreach (value : data) self.append_f32(value);
@@ -1023,6 +1072,30 @@ fn uint GltfBuilder.add_times(&self, float[] data)
 	accessor.min[0] = low;
 	accessor.max[0] = high;
 	return index;
+}
+
+<*
+ VEC2 float keys for an animation sampler, with per-component min and max
+ bounds and no bufferView.target.
+
+ @param data : `One Vec2 per key time.`
+ @return `The accessor index to pass to add_sampler as its output.`
+*>
+fn uint GltfBuilder.add_vec2_keys(&self, Vec2[] data)
+{
+	return add_bounded_vec_keys {Vec2}(self, data, VEC2);
+}
+
+<*
+ VEC4 float keys for an animation sampler, with per-component min and max
+ bounds and no bufferView.target.
+
+ @param data : `One Vec4 per key time.`
+ @return `The accessor index to pass to add_sampler as its output.`
+*>
+fn uint GltfBuilder.add_vec4_keys(&self, Vec4[] data)
+{
+	return add_bounded_vec_keys {Vec4}(self, data, VEC4);
 }
 
 <*
@@ -1485,6 +1558,7 @@ fn uint GltfBuilder.add_material(&self, String name, Vec4 base_color = { 1, 1, 1
 		.alpha_mode = alpha_mode,
 		.alpha_cutoff = alpha_cutoff,
 		.emissive_strength = 1.0f,
+		.force_emit_emissive_strength = false,
 		.has_ior = false,
 		.ior = 1.5f,
 		.unlit = false,
@@ -1633,14 +1707,27 @@ fn bool GltfBuilder.any_texture_transform(&self)
 {
 	foreach (material : self.materials)
 	{
-		if (material.base_color_texture.is_transformed()) return true;
-		if (material.metallic_roughness_texture.is_transformed()) return true;
-		if (material.normal_texture.is_transformed()) return true;
-		if (material.occlusion_texture.is_transformed()) return true;
-		if (material.emissive_texture.is_transformed()) return true;
+		if (tex_ref_transformed(material.base_color_texture)) return true;
+		if (tex_ref_transformed(material.metallic_roughness_texture)) return true;
+		if (tex_ref_transformed(material.normal_texture)) return true;
+		if (tex_ref_transformed(material.occlusion_texture)) return true;
+		if (tex_ref_transformed(material.emissive_texture)) return true;
 	}
 	if (any_pbr_ext_texture_transform(self)) return true;
 	return self.any_layer_texture_transform();
+}
+
+// Whether any animation clip targets a KHR_animation_pointer JSON Pointer.
+fn bool GltfBuilder.any_animation_pointer(&self)
+{
+	foreach (animation : self.animations)
+	{
+		foreach (channel : animation.channels)
+		{
+			if (channel.path == AnimationProperty.POINTER) return true;
+		}
+	}
+	return false;
 }
 
 <*
@@ -1746,12 +1833,30 @@ fn uint GltfBuilder.add_sampler(&self, uint animation, uint input, uint output, 
  @param animation : `Index returned by add_animation.`
  @param sampler : `Index returned by add_sampler on that same animation.`
  @param node : `Node index the curve drives.`
- @param path : `Which of the node's properties the sampler's values are.`
- @require path != AnimationProperty.POINTER : `KHR_animation_pointer targets are not written; see AnimationProperty.gltf_name.`
+ @param path : `Which of the node properties the sampler values represent.`
+ @require path != AnimationProperty.POINTER : `Use add_pointer_channel for KHR_animation_pointer targets.`
 *>
 fn void GltfBuilder.add_channel(&self, uint animation, uint sampler, uint node, AnimationProperty path)
 {
 	self.animations.get_ref(animation).channels.push({ .sampler = sampler, .node = node, .path = path });
+}
+
+<*
+ Bind a sampler to an arbitrary glTF property via KHR_animation_pointer.
+
+ @param animation : `Index returned by add_animation.`
+ @param sampler : `Index returned by add_sampler on that same animation.`
+ @param pointer : `Non-empty RFC 6901 JSON Pointer starting with /.`
+ @require (sz)animation < self.animations.len() : `Animation index out of bounds.`
+ @require pointer.len > 0 && pointer[0] == '/' : `Pointer must be a non-empty JSON Pointer starting with /.`
+*>
+fn void GltfBuilder.add_pointer_channel(&self, uint animation, uint sampler, String pointer)
+{
+	self.animations.get_ref(animation).channels.push({
+		.sampler = sampler,
+		.path = AnimationProperty.POINTER,
+		.pointer = pointer.copy(self.allocator),
+	});
 }
 
 // --- Extras ---
@@ -2053,7 +2158,7 @@ fn void append_texture_ref_json(
 		out.append_string(`,"scale":`);
 		float[2] scale = { texture.scale.x, texture.scale.y };
 		append_json_floats(out, scale[..]);
-		if (texture.rotation != 0)
+		if (texture.emit_transform || texture.rotation != 0)
 		{
 			out.append_string(`,"rotation":`);
 			append_json_float(out, texture.rotation);
@@ -2646,6 +2751,7 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 	// `add_layer` — a flag would then be a second thing to remember to set, and
 	// the one that forgot would write a transform the document does not declare.
 	bool uses_texture_transform = self.any_texture_transform();
+	bool uses_animation_pointer = self.any_animation_pointer();
 	bool uses_lights = self.lights.len() > 0;
 	bool uses_area_lights = self.area_lights.len() > 0;
 	// Khronos PBR material extensions — declared only when at least one
@@ -2680,7 +2786,7 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 	bool uses_declared = self.extensions.len() > 0;
 
 	if (uses_shapes || uses_rigid_bodies || uses_instancing || uses_material_layers
-		|| uses_texture_transform || uses_lights || uses_area_lights
+		|| uses_texture_transform || uses_animation_pointer || uses_lights || uses_area_lights
 		|| uses_emissive_strength || uses_sheen || uses_clearcoat || uses_ior || uses_unlit
 		|| uses_anisotropy || uses_specular || uses_transmission || uses_volume || uses_dispersion
 		|| uses_declared)
@@ -2790,6 +2896,12 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 		{
 			if (written) o.append_char(',');
 			append_json_string(o, MATERIALS_DISPERSION_EXTENSION);
+			written = true;
+		}
+		if (uses_animation_pointer)
+		{
+			if (written) o.append_char(',');
+			append_json_string(o, ANIMATION_POINTER_EXTENSION);
 			written = true;
 		}
 		foreach (extension : self.extensions)
@@ -3376,9 +3488,20 @@ fn DString GltfBuilder.to_json(&self, Allocator allocator, String buffer_uri = "
 			foreach (j, channel : animation.channels)
 			{
 				if (j > 0) o.append_char(',');
-				o.appendf(`{"sampler":%d,"target":{"node":%d,"path":`, channel.sampler, channel.node)!!;
-				append_json_string(o, channel.path.gltf_name());
-				o.append_string("}}");
+				if (channel.path == AnimationProperty.POINTER)
+				{
+					o.appendf(`{"sampler":%d,"target":{"path":"pointer","extensions":{`, channel.sampler)!!;
+					append_json_string(o, ANIMATION_POINTER_EXTENSION);
+					o.append_string(`:{"pointer":`);
+					append_json_string(o, channel.pointer);
+					o.append_string("}}}}");
+				}
+				else
+				{
+					o.appendf(`{"sampler":%d,"target":{"node":%d,"path":`, channel.sampler, channel.node)!!;
+					append_json_string(o, channel.path.gltf_name());
+					o.append_string("}}");
+				}
 			}
 			o.append_string("]}");
 		}
